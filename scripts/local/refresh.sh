@@ -12,3 +12,8 @@ BACKUPS="$HOME/finance-backups"
 mkdir -p "$BACKUPS"
 sqlite3 .data/finance.db ".backup '$BACKUPS/finance-$(date +%F).db'"
 ls -1t "$BACKUPS"/finance-*.db | tail -n +31 | while read -r old; do rm -f "$old"; done
+
+# Daily AI brief from the fresh prices (local model; takes up to a couple of
+# minutes, so it runs after the backup).
+curl -fsS --max-time 300 -H "Authorization: Bearer $SECRET" \
+  http://127.0.0.1:3100/api/finance/brief >/dev/null && echo "Daily brief written."

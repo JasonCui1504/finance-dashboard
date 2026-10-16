@@ -153,6 +153,13 @@ const SCHEMA = [
     amount REAL NOT NULL,
     UNIQUE (bill_id, month)
   )`,
+  // The local model's daily brief (lib/finance/brief.ts), one per local date.
+  `CREATE TABLE IF NOT EXISTS ai_briefs (
+    date TEXT PRIMARY KEY,
+    brief TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
 ];
 
 type GlobalWithDb = typeof globalThis & {

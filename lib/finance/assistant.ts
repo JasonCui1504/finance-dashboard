@@ -55,14 +55,14 @@ const RECENT_TX_LIMIT = 300;
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
-const usd = (v: number) =>
+export const usd = (v: number) =>
   v.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
 
 /**
  * Text from imported data goes into the prompt. Strip control characters and
  * anything that could pass for a chat-template token, and cap the length.
  */
-function clean(s: string | null | undefined, max = 80): string {
+export function clean(s: string | null | undefined, max = 80): string {
   return (s ?? "")
     .replace(/[\u0000-\u001f\u007f<>|`]/g, " ")
     .replace(/\s+/g, " ")
@@ -391,4 +391,39 @@ export async function streamChat(
       },
     })
   );
+}
+
+/**
+ * One non-streamed reply constrained to a JSON schema (Ollama structured
+ * outputs). Used for the daily brief. Same loopback-only server and model as
+ * the chat; the caller still validates the parsed result.
+ */
+export async function generateJson(
+  system: string,
+  user: string,
+  schema: object,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const res = await fetch(LLM_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({
+      model: LLM_MODEL,
+      stream: false,
+      keep_alive: "10m",
+      format: schema,
+      options: { num_ctx: NUM_CTX, temperature: 0.2 },
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Local model returned ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`);
+  }
+  const body = (await res.json()) as { message?: { content?: string } };
+  return JSON.parse(body.message?.content ?? "");
 }

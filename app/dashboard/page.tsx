@@ -38,9 +38,11 @@ import {
 } from "../../lib/finance/queries";
 import { summarizePaychecks } from "../../lib/finance/paychecks";
 import { summarizeTax } from "../../lib/finance/tax";
+import { getLatestBrief, localDate } from "../../lib/finance/brief";
 import AccessTimeline from "./components/AccessTimeline";
 import CashFlowViews from "./components/CashFlowViews";
 import ChatPanel from "./components/ChatPanel";
+import DailyBrief from "./components/DailyBrief";
 import CdInterestChart from "./components/CdInterestChart";
 import Concentration from "./components/Concentration";
 import HoldingsTreemap from "./components/HoldingsTreemap";
@@ -158,6 +160,7 @@ export default async function DashboardPage() {
     industries,
     dailySpending,
     warnings,
+    latestBrief,
   ] = await Promise.all([
     getLatestSnapshot(),
     getSnapshotHistory(),
@@ -183,6 +186,7 @@ export default async function DashboardPage() {
     getTickerIndustries(),
     getDailySpending(heatmapFrom),
     listDashboardWarnings(),
+    getLatestBrief(),
   ]);
 
   // Net-worth categories the user has chosen to show. Everything net-worth
@@ -426,6 +430,15 @@ export default async function DashboardPage() {
     cards.length > 0 ||
     bills.length > 0 || runwayMonths != null || priorMonths.length > 0;
 
+  // Daily brief: when it was written, in the Mac's local time.
+  const briefAt = latestBrief ? new Date(latestBrief.createdAt.replace(" ", "T") + "Z") : null;
+  const briefIsToday = latestBrief?.date === localDate(now);
+  const briefLabel = briefAt
+    ? briefIsToday
+      ? `Today at ${briefAt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
+      : fmtDate(latestBrief!.date)
+    : null;
+
   return (
     <div className="flex flex-col gap-5">
       <WarningBanner warnings={warnings} />
@@ -465,6 +478,13 @@ export default async function DashboardPage() {
           Manage
         </Link>
       </header>
+
+      <DailyBrief
+        brief={latestBrief}
+        isToday={briefIsToday}
+        generatedLabel={briefLabel}
+        model={latestBrief?.model ?? null}
+      />
 
       {!snapshot ? (
         <Card>
