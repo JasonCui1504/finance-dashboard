@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { fmtUSD } from "../components/format";
+import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "../components/format";
 import CategorySelect, { useTaxonomy } from "./CategorySelect";
 import { summarizeTax } from "../../../lib/finance/tax";
 import { CASH_TICKER } from "../../../lib/finance/prices";
@@ -551,61 +551,101 @@ function AccountsTab({ note, touch }: TabProps) {
 
 // ---------- Holdings ----------
 
-type HoldingEdit = Record<
-  "ticker" | "shares" | "cost_basis" | "manual_price" | "broker" | "account_id",
-  string
->;
+/** A holding as the API returns it: with the price it is currently valued at. */
+type PricedHolding = Holding & {
+  price: number | null;
+  price_source: "quote" | "manual" | null;
+  price_fetched_at: string | null;
+};
 
-function holdingEditFrom(h: Holding): HoldingEdit {
-  return {
-    ticker: h.ticker,
-    shares: String(h.shares),
-    cost_basis: h.cost_basis == null ? "" : String(h.cost_basis),
-    manual_price: h.manual_price == null ? "" : String(h.manual_price),
-    broker: h.broker ?? "",
-    account_id: h.account_id == null ? "" : String(h.account_id),
-  };
+const isCash = (h: { ticker: string }) => h.ticker === CASH_TICKER;
+const holdingValue = (h: PricedHolding) => (h.price == null ? null : h.shares * h.price);
+const avgCost = (h: Holding) =>
+  h.cost_basis == null || h.shares <= 0 ? null : h.cost_basis / h.shares;
+function holdingGain(h: PricedHolding): number | null {
+  const v = holdingValue(h);
+  return v == null || h.cost_basis == null || isCash(h) ? null : v - h.cost_basis;
+}
+const fmtShares = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+/** Per-share prices: cents, or more places for sub-dollar stocks. */
+const fmtPrice = (n: number) => fmtUSD(n, n !== 0 && Math.abs(n) < 1 ? 4 : 2);
+/** Average cost shown in an input: exact enough to round-trip, no float noise. */
+const avgInput = (h: Holding) => {
+  const a = avgCost(h);
+  return a == null ? "" : String(Math.round(a * 10000) / 10000);
+};
+/** SQLite's datetime('now') is UTC "YYYY-MM-DD HH:MM:SS". */
+function fmtFetched(s: string): string {
+  const d = new Date(s.replace(" ", "T") + "Z");
+  return Number.isNaN(d.getTime())
+    ? s
+    : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-/** "3 shares · cost $107.40" — cash shows as a dollar amount instead. */
-function holdingSummary(h: Holding): string {
-  if (h.ticker === CASH_TICKER) return `${fmtUSD(h.shares)} cash`;
+function Gain({ gain, cost }: { gain: number | null; cost: number | null }) {
+  if (gain == null) return <span className="text-faint">—</span>;
+  const pct = cost ? (gain / cost) * 100 : null;
   return (
-    `${h.shares} shares` +
-    (h.cost_basis != null ? ` · cost ${fmtUSD(h.cost_basis)}` : "") +
-    (h.manual_price != null ? ` · manual ${fmtUSD(h.manual_price)}` : "")
+    <span style={{ color: gain >= 0 ? DELTA_UP : DELTA_DOWN }}>
+      {gain >= 0 ? "+" : "−"}
+      {fmtUSD(Math.abs(gain))}
+      {pct != null && <span className="ml-1 text-xs opacity-80">{fmtPct(pct)}</span>}
+    </span>
   );
 }
 
+const thCls = "px-3 py-2 text-xs font-normal text-faint";
+const tdCls = "px-3 py-2.5 text-right tabular-nums";
+
 /**
- * Inline editor for one holding, shared by the Holdings and Retirement tabs:
- * every field, including which account it sits in. A partial sale is an edit
- * (fewer shares, lower cost basis); selling everything is "remove".
+ * Inline editor for one holding, as a full-width table row. Cost is entered
+ * per share (the average cost a brokerage app shows) and stored as the
+ * position's total. A partial sale is an edit (fewer shares, same average
+ * cost); selling everything is "remove".
  */
 function HoldingEditRow({
   holding,
   accounts,
   onDone,
+  onCancel,
   onError,
 }: {
   holding: Holding;
   accounts: Account[];
   onDone: () => void;
+  onCancel: () => void;
   onError: (msg: string) => void;
 }) {
-  const [edit, setEdit] = useState(() => holdingEditFrom(holding));
-  const isCash = edit.ticker === CASH_TICKER;
+  const initialAvg = avgInput(holding);
+  const [edit, setEdit] = useState({
+    ticker: holding.ticker,
+    shares: String(holding.shares),
+    avg: initialAvg,
+    manual_price: holding.manual_price == null ? "" : String(holding.manual_price),
+    account_id: holding.account_id == null ? "" : String(holding.account_id),
+  });
+  const cash = edit.ticker === CASH_TICKER;
 
-  async function save() {
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const shares = Number(edit.shares);
+    // An untouched average keeps the exact stored cost, scaled to the new
+    // share count (a partial sale keeps its average cost).
+    const cost_basis = cash
+      ? null
+      : edit.avg === ""
+        ? null
+        : edit.avg === initialAvg && holding.cost_basis != null
+          ? (holding.cost_basis / holding.shares) * shares
+          : Number(edit.avg) * shares;
     try {
       await api(`/api/finance/holdings/${holding.id}`, {
         method: "PUT",
         body: JSON.stringify({
           ticker: edit.ticker,
-          shares: edit.shares === "" ? null : Number(edit.shares),
-          cost_basis: edit.cost_basis === "" ? null : Number(edit.cost_basis),
-          manual_price: edit.manual_price === "" ? null : Number(edit.manual_price),
-          broker: edit.broker.trim() || null,
+          shares,
+          cost_basis,
+          manual_price: cash || edit.manual_price === "" ? null : Number(edit.manual_price),
           account_id: edit.account_id === "" ? null : Number(edit.account_id),
         }),
       });
@@ -616,294 +656,569 @@ function HoldingEditRow({
   }
 
   return (
-    <li className="border-t border-line bg-lift/30 p-3">
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="Ticker">
-          <input
-            required
-            value={edit.ticker}
-            onChange={(e) => setEdit({ ...edit, ticker: e.target.value.toUpperCase() })}
-            className={`${inputCls} w-24`}
-          />
-        </Field>
-        <Field label={isCash ? "Amount ($)" : "Shares"}>
-          <input
-            type="number"
-            step="any"
-            min="0"
-            value={edit.shares}
-            onChange={(e) => setEdit({ ...edit, shares: e.target.value })}
-            className={`${inputCls} w-28`}
-          />
-        </Field>
-        {!isCash && (
-          <>
-            <Field label="Cost basis (total $)">
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="optional"
-                value={edit.cost_basis}
-                onChange={(e) => setEdit({ ...edit, cost_basis: e.target.value })}
-                className={`${inputCls} w-32`}
-              />
-            </Field>
-            <Field label="Manual price">
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="if no live quote"
-                value={edit.manual_price}
-                onChange={(e) => setEdit({ ...edit, manual_price: e.target.value })}
-                className={`${inputCls} w-32`}
-              />
-            </Field>
-          </>
-        )}
-        <Field label="Account">
-          <select
-            value={edit.account_id}
-            onChange={(e) => setEdit({ ...edit, account_id: e.target.value })}
-            className={inputCls}
-          >
-            <option value="">None (loose holding)</option>
-            {accounts
-              .filter((a) => a.type === "brokerage" || a.type === "retirement")
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-          </select>
-        </Field>
-        <Field label="Broker">
-          <input
-            placeholder="e.g. Schwab"
-            value={edit.broker}
-            onChange={(e) => setEdit({ ...edit, broker: e.target.value })}
-            className={`${inputCls} w-28`}
-          />
-        </Field>
-        <button onClick={save} className={btnCls} type="button">
-          Save
-        </button>
-        <button onClick={onDone} className={ghostBtnCls} type="button">
-          Cancel
-        </button>
-      </div>
-    </li>
-  );
-}
-
-function HoldingsTab({ note, touch }: TabProps) {
-  const { items: allHoldings, loaded, reload } = useList<Holding>("/api/finance/holdings");
-  const { items: accounts } = useList<Account>("/api/finance/accounts");
-  // Retirement positions live on their own tab; showing them here too would
-  // imply they are counted twice.
-  const retirementIds = new Set(
-    accounts.filter((a) => a.type === "retirement").map((a) => a.id)
-  );
-  const items = allHoldings.filter(
-    (h) => h.account_id == null || !retirementIds.has(h.account_id)
-  );
-  const emptyForm = { ticker: "", shares: "", cost_basis: "", manual_price: "", broker: "" };
-  const [form, setForm] = useState(emptyForm);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [sortBy, setSortBy] = useState<"broker" | "ticker">("broker");
-  const [brokerFilter, setBrokerFilter] = useState("");
-
-  // Group by the account a holding sits in (e.g. "Robinhood Biotech"), else
-  // by its broker label.
-  const accountName = new Map(accounts.map((a) => [a.id, a.name]));
-  const brokerOf = (h: Holding) =>
-    (h.account_id != null && accountName.get(h.account_id)) || h.broker?.trim() || "No broker";
-  const brokers = [...new Set(items.map(brokerOf))].sort((a, b) =>
-    a === "No broker" ? 1 : b === "No broker" ? -1 : a.localeCompare(b)
-  );
-  const shown = items
-    .filter((h) => !brokerFilter || brokerOf(h) === brokerFilter)
-    .sort((a, b) => a.ticker.localeCompare(b.ticker));
-  // By brokerage: one group per broker (alphabetical, "No broker" last), tickers A–Z inside.
-  const groups =
-    sortBy === "broker"
-      ? brokers
-          .map((name) => ({ name, rows: shown.filter((h) => brokerOf(h) === name) }))
-          .filter((g) => g.rows.length > 0)
-      : [{ name: "", rows: shown }];
-
-  async function add(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await api("/api/finance/holdings", {
-        method: "POST",
-        body: JSON.stringify({
-          ticker: form.ticker,
-          shares: Number(form.shares),
-          cost_basis: form.cost_basis === "" ? null : Number(form.cost_basis),
-          manual_price: form.manual_price === "" ? null : Number(form.manual_price),
-          broker: form.broker.trim() || null,
-        }),
-      });
-      setForm(emptyForm);
-      reload();
-      touch();
-    } catch (err) {
-      note("err", err instanceof Error ? err.message : "Failed");
-    }
-  }
-
-  async function remove(h: Holding) {
-    if (!confirm(`Remove ${h.ticker}? Use this when you've sold all of it.`)) return;
-    await api(`/api/finance/holdings/${h.id}`, { method: "DELETE" });
-    reload();
-    touch();
-  }
-
-  const renderHolding = (h: Holding) =>
-    editingId === h.id ? (
-      <HoldingEditRow
-        key={h.id}
-        holding={h}
-        accounts={accounts}
-        onDone={() => {
-          setEditingId(null);
-          reload();
-          touch();
-        }}
-        onError={(msg) => note("err", msg)}
-      />
-    ) : (
-      <Row key={h.id}>
-        <span className="text-prose">{h.ticker}</span>
-        <span className="text-xs text-faint">
-          {holdingSummary(h)}
-          {/* The group heading names the broker when grouped. */}
-          {h.broker && sortBy === "ticker" ? ` · ${h.broker}` : ""}
-        </span>
-        <span className="ml-auto" />
-        <button onClick={() => setEditingId(h.id)} className={linkBtnCls}>
-          edit
-        </button>
-        <button onClick={() => remove(h)} className={delBtnCls}>
-          remove
-        </button>
-      </Row>
-    );
-
-  return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium text-subtle">Add a holding</h3>
-        <form onSubmit={add} className="flex flex-wrap items-end gap-2">
+    <tr className="border-t border-line bg-lift/30">
+      <td colSpan={7} className="p-3">
+        <form onSubmit={save} className="flex flex-wrap items-end gap-2">
           <Field label="Ticker">
             <input
               required
-              value={form.ticker}
-              onChange={(e) => setForm({ ...form, ticker: e.target.value.toUpperCase() })}
+              value={edit.ticker}
+              onChange={(e) => setEdit({ ...edit, ticker: e.target.value.toUpperCase() })}
               className={`${inputCls} w-24`}
             />
           </Field>
-          <Field label="Shares">
+          <Field label={cash ? "Amount ($)" : "Shares"}>
             <input
               required
               type="number"
               step="any"
               min="0"
-              value={form.shares}
-              onChange={(e) => setForm({ ...form, shares: e.target.value })}
+              value={edit.shares}
+              onChange={(e) => setEdit({ ...edit, shares: e.target.value })}
               className={`${inputCls} w-28`}
             />
           </Field>
-          <Field label="Cost basis (total $)">
+          {!cash && (
+            <>
+              <Field label="Avg cost / share">
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder="optional"
+                  value={edit.avg}
+                  onChange={(e) => setEdit({ ...edit, avg: e.target.value })}
+                  className={`${inputCls} w-32`}
+                />
+              </Field>
+              <Field label="Manual price (if no live quote)">
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder="optional"
+                  value={edit.manual_price}
+                  onChange={(e) => setEdit({ ...edit, manual_price: e.target.value })}
+                  className={`${inputCls} w-36`}
+                />
+              </Field>
+            </>
+          )}
+          <Field label="Account">
+            <select
+              value={edit.account_id}
+              onChange={(e) => setEdit({ ...edit, account_id: e.target.value })}
+              className={inputCls}
+            >
+              <option value="">Not in an account</option>
+              {accounts
+                .filter((a) => a.type === "brokerage" || a.type === "retirement")
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <button className={btnCls}>Save</button>
+          <button onClick={onCancel} className={ghostBtnCls} type="button">
+            Cancel
+          </button>
+        </form>
+      </td>
+    </tr>
+  );
+}
+
+const emptyAddForm = { ticker: "", shares: "", avg: "", manual_price: "" };
+
+/** Add a holding straight into one account. Stays open to add several. */
+function AddHoldingForm({
+  accountId,
+  onAdded,
+  onClose,
+  onError,
+}: {
+  accountId: number | null;
+  onAdded: () => void;
+  onClose: () => void;
+  onError: (msg: string) => void;
+}) {
+  const [form, setForm] = useState(emptyAddForm);
+  const cash = form.ticker === CASH_TICKER;
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    const shares = Number(form.shares);
+    try {
+      await api("/api/finance/holdings", {
+        method: "POST",
+        body: JSON.stringify({
+          account_id: accountId,
+          ticker: form.ticker,
+          shares,
+          cost_basis: cash || form.avg === "" ? null : Number(form.avg) * shares,
+          manual_price: cash || form.manual_price === "" ? null : Number(form.manual_price),
+        }),
+      });
+      setForm(emptyAddForm);
+      onAdded();
+      (e.target as HTMLFormElement).querySelector("input")?.focus();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  return (
+    <form onSubmit={add} className="flex flex-wrap items-end gap-2 border-t border-line bg-lift/30 p-3">
+      <Field label="Ticker">
+        <input
+          required
+          autoFocus
+          placeholder="e.g. AAPL"
+          value={form.ticker}
+          onChange={(e) => setForm({ ...form, ticker: e.target.value.toUpperCase() })}
+          className={`${inputCls} w-24`}
+        />
+      </Field>
+      <Field label={cash ? "Amount ($)" : "Shares"}>
+        <input
+          required
+          type="number"
+          step="any"
+          min="0"
+          value={form.shares}
+          onChange={(e) => setForm({ ...form, shares: e.target.value })}
+          className={`${inputCls} w-28`}
+        />
+      </Field>
+      {!cash && (
+        <>
+          <Field label="Avg cost / share">
             <input
               type="number"
-              step="0.01"
+              step="any"
               min="0"
               placeholder="optional"
-              value={form.cost_basis}
-              onChange={(e) => setForm({ ...form, cost_basis: e.target.value })}
-              className={`${inputCls} w-32`}
-            />
-          </Field>
-          <Field label="Broker">
-            <input
-              placeholder="e.g. Schwab"
-              value={form.broker}
-              onChange={(e) => setForm({ ...form, broker: e.target.value })}
+              value={form.avg}
+              onChange={(e) => setForm({ ...form, avg: e.target.value })}
               className={`${inputCls} w-32`}
             />
           </Field>
           <Field label="Manual price (if no live quote)">
             <input
               type="number"
-              step="0.01"
+              step="any"
               min="0"
               placeholder="optional"
               value={form.manual_price}
               onChange={(e) => setForm({ ...form, manual_price: e.target.value })}
+              className={`${inputCls} w-36`}
+            />
+          </Field>
+        </>
+      )}
+      <button className={btnCls}>Add</button>
+      <button type="button" onClick={onClose} className={ghostBtnCls}>
+        Done
+      </button>
+      <p className="basis-full text-xs text-faint">
+        For uninvested cash, use ticker {CASH_TICKER} and enter the dollar amount.
+        New tickers get a live price on the next refresh.
+      </p>
+    </form>
+  );
+}
+
+/**
+ * One account's holdings as a table — shares, average cost, current price,
+ * value and gain — with its own add / edit / remove. Used by the Holdings and
+ * Retirement tabs; `accountId` null is the bucket of holdings in no account.
+ */
+function AccountHoldings({
+  title,
+  subtitle,
+  accountId,
+  holdings,
+  accounts,
+  note,
+  onChanged,
+}: {
+  title: string;
+  subtitle?: React.ReactNode;
+  accountId: number | null;
+  holdings: PricedHolding[];
+  accounts: Account[];
+  note: Note;
+  onChanged: () => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const rows = [...holdings].sort((a, b) => a.ticker.localeCompare(b.ticker));
+
+  const total = rows.reduce((s, h) => s + (holdingValue(h) ?? 0), 0);
+  // Gain only over positions with both a cost and a price, so a missing cost
+  // never shows up as pure profit.
+  const withGain = rows.filter((h) => holdingGain(h) != null);
+  const totalGain = withGain.reduce((s, h) => s + (holdingGain(h) ?? 0), 0);
+  const totalCost = withGain.reduce((s, h) => s + (h.cost_basis ?? 0), 0);
+
+  async function remove(h: PricedHolding) {
+    if (!confirm(`Remove ${h.ticker} from ${title}? Use this when you've sold all of it.`)) return;
+    try {
+      await api(`/api/finance/holdings/${h.id}`, { method: "DELETE" });
+      onChanged();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-line">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-lift/40 px-3 py-2.5">
+        <div className="flex min-w-0 flex-col">
+          <h3 className="text-sm font-medium text-prose">{title}</h3>
+          {subtitle && <span className="text-xs text-faint">{subtitle}</span>}
+        </div>
+        <div className="ml-auto flex items-baseline gap-3 text-right">
+          <span className="text-sm tabular-nums text-prose">{fmtUSD(total)}</span>
+          {withGain.length > 0 && (
+            <span className="text-xs tabular-nums">
+              <Gain gain={totalGain} cost={totalCost} />
+            </span>
+          )}
+        </div>
+        {accountId != null && !adding && (
+          <button
+            type="button"
+            onClick={() => {
+              setAdding(true);
+              setEditingId(null);
+            }}
+            className={ghostBtnCls}
+          >
+            + Add holding
+          </button>
+        )}
+      </header>
+
+      {adding && accountId != null && (
+        <AddHoldingForm
+          accountId={accountId}
+          onAdded={onChanged}
+          onClose={() => setAdding(false)}
+          onError={(msg) => note("err", msg)}
+        />
+      )}
+
+      {rows.length > 0 ? (
+        <div className="overflow-x-auto">
+          {/* Fixed column widths so every account's columns line up. */}
+          <table className="w-full min-w-[640px] table-fixed text-sm">
+            <colgroup>
+              <col className="w-[17%]" />
+              <col className="w-[11%]" />
+              <col className="w-[13%]" />
+              <col className="w-[13%]" />
+              <col className="w-[14%]" />
+              <col className="w-[18%]" />
+              <col className="w-[14%]" />
+            </colgroup>
+            <thead className="border-t border-line">
+              <tr>
+                <th className={`${thCls} text-left`}>Ticker</th>
+                <th className={`${thCls} text-right`}>Shares</th>
+                <th className={`${thCls} text-right`}>Avg cost</th>
+                <th className={`${thCls} text-right`}>Price</th>
+                <th className={`${thCls} text-right`}>Value</th>
+                <th className={`${thCls} text-right`}>Gain / loss</th>
+                <th className={thCls}>
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((h) => {
+                if (editingId === h.id) {
+                  return (
+                    <HoldingEditRow
+                      key={h.id}
+                      holding={h}
+                      accounts={accounts}
+                      onDone={() => {
+                        setEditingId(null);
+                        onChanged();
+                      }}
+                      onCancel={() => setEditingId(null)}
+                      onError={(msg) => note("err", msg)}
+                    />
+                  );
+                }
+                const cash = isCash(h);
+                const avg = avgCost(h);
+                const value = holdingValue(h);
+                return (
+                  <tr key={h.id} className="border-t border-line transition-colors hover:bg-lift/30">
+                    <td className="px-3 py-2.5 text-left">
+                      <span className="font-medium text-prose">{cash ? "Cash" : h.ticker}</span>
+                      {accountId == null && h.broker && (
+                        <span className="ml-2 text-xs text-faint">{h.broker}</span>
+                      )}
+                    </td>
+                    <td className={`${tdCls} text-subtle`}>{cash ? "—" : fmtShares(h.shares)}</td>
+                    <td className={`${tdCls} text-subtle`}>
+                      {cash ? "—" : avg != null ? fmtPrice(avg) : <span className="text-faint">not set</span>}
+                    </td>
+                    <td className={`${tdCls} text-subtle`}>
+                      {cash ? (
+                        "—"
+                      ) : h.price != null ? (
+                        <>
+                          {fmtPrice(h.price)}
+                          {h.price_source === "manual" && (
+                            <span className="block text-[10px] text-faint">manual</span>
+                          )}
+                        </>
+                      ) : (
+                        <span style={{ color: DELTA_DOWN }}>no price</span>
+                      )}
+                    </td>
+                    <td className={`${tdCls} text-prose`}>{value != null ? fmtUSD(value) : "—"}</td>
+                    <td className={tdCls}>
+                      <Gain gain={holdingGain(h)} cost={h.cost_basis} />
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                      <button
+                        onClick={() => {
+                          setEditingId(h.id);
+                          setAdding(false);
+                        }}
+                        className={linkBtnCls}
+                      >
+                        edit
+                      </button>
+                      <button onClick={() => remove(h)} className={`${delBtnCls} ml-3`}>
+                        remove
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        !adding && (
+          <p className="border-t border-line px-3 py-3 text-sm text-faint">
+            No holdings yet{accountId != null ? " — use “+ Add holding”." : "."}
+          </p>
+        )
+      )}
+    </section>
+  );
+}
+
+/** Latest quote time across the holdings shown, for the "prices as of" line. */
+function pricesAsOf(holdings: PricedHolding[]): string | null {
+  const latest = holdings
+    .map((h) => h.price_fetched_at)
+    .filter((s): s is string => s != null)
+    .sort()
+    .pop();
+  return latest ? fmtFetched(latest) : null;
+}
+
+function HoldingsTab({ note, touch }: TabProps) {
+  const { items: allHoldings, loaded, reload } = useList<PricedHolding>("/api/finance/holdings");
+  const { items: accounts, reload: reloadAccounts } = useList<Account>("/api/finance/accounts");
+  const [newAccount, setNewAccount] = useState<{ name: string; institution: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const changed = () => {
+    reload();
+    touch();
+  };
+
+  // Retirement positions live on their own tab; showing them here too would
+  // imply they are counted twice.
+  const retirementIds = new Set(accounts.filter((a) => a.type === "retirement").map((a) => a.id));
+  const holdings = allHoldings.filter(
+    (h) => h.account_id == null || !retirementIds.has(h.account_id)
+  );
+  const loose = holdings.filter((h) => h.account_id == null);
+  // Every brokerage account gets a section (so an empty one can be filled),
+  // plus any other non-retirement account that happens to hold positions.
+  const sections = accounts
+    .filter(
+      (a) =>
+        a.type === "brokerage" ||
+        (a.type !== "retirement" && holdings.some((h) => h.account_id === a.id))
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const grandTotal = holdings.reduce((s, h) => s + (holdingValue(h) ?? 0), 0);
+  const asOf = pricesAsOf(holdings);
+  const looseBrokers = [...new Set(loose.map((h) => h.broker?.trim()).filter(Boolean))] as string[];
+
+  async function createAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newAccount) return;
+    try {
+      await api("/api/finance/accounts", {
+        method: "POST",
+        body: JSON.stringify({
+          name: newAccount.name,
+          type: "brokerage",
+          institution: newAccount.institution,
+          last_balance: null,
+        }),
+      });
+      setNewAccount(null);
+      reloadAccounts();
+      touch();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  /** Give each broker label on loose holdings its own account and move them in. */
+  async function adoptBrokers() {
+    setBusy(true);
+    try {
+      const byName = new Map(accounts.map((a) => [a.name.trim().toLowerCase(), a.id]));
+      for (const broker of looseBrokers) {
+        let id = byName.get(broker.toLowerCase());
+        if (id == null) {
+          const r = await api<{ id: number }>("/api/finance/accounts", {
+            method: "POST",
+            body: JSON.stringify({ name: broker, type: "brokerage", institution: broker, last_balance: null }),
+          });
+          id = r.id;
+        }
+        for (const h of loose.filter((x) => x.broker?.trim() === broker)) {
+          await api(`/api/finance/holdings/${h.id}`, {
+            method: "PUT",
+            body: JSON.stringify({ account_id: id }),
+          });
+        }
+      }
+      note("ok", `Moved holdings into ${looseBrokers.length} account${looseBrokers.length === 1 ? "" : "s"}.`);
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    } finally {
+      setBusy(false);
+      reloadAccounts();
+      changed();
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex flex-col">
+          <span className="text-xs text-faint">Total value of holdings</span>
+          <span className="text-lg tabular-nums text-prose">{fmtUSD(grandTotal)}</span>
+        </div>
+        {asOf && <span className="text-xs text-faint">Prices as of {asOf}</span>}
+        {!newAccount && (
+          <button
+            type="button"
+            onClick={() => setNewAccount({ name: "", institution: "" })}
+            className={`${ghostBtnCls} ml-auto`}
+          >
+            + New account
+          </button>
+        )}
+      </div>
+
+      {newAccount && (
+        <form onSubmit={createAccount} className="flex flex-wrap items-end gap-2 rounded-lg border border-line p-3">
+          <Field label="Account name">
+            <input
+              required
+              autoFocus
+              placeholder="e.g. Robinhood Individual"
+              value={newAccount.name}
+              onChange={(e) => setNewAccount({ ...newAccount, name: e.target.value })}
+              className={`${inputCls} w-56`}
+            />
+          </Field>
+          <Field label="Institution">
+            <input
+              placeholder="e.g. Robinhood"
+              value={newAccount.institution}
+              onChange={(e) => setNewAccount({ ...newAccount, institution: e.target.value })}
               className={`${inputCls} w-40`}
             />
           </Field>
-          <button className={btnCls}>Add holding</button>
+          <button className={btnCls}>Create account</button>
+          <button type="button" onClick={() => setNewAccount(null)} className={ghostBtnCls}>
+            Cancel
+          </button>
         </form>
-        {items.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3 text-xs text-faint">
-            <label className="flex items-center gap-1.5">
-              Sort
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value as "broker" | "ticker")} className={`${inputCls} py-1 text-xs`}>
-                <option value="broker">By brokerage</option>
-                <option value="ticker">By ticker (A–Z)</option>
-              </select>
-            </label>
-            <label className="flex items-center gap-1.5">
-              Show
-              <select value={brokerFilter} onChange={(e) => setBrokerFilter(e.target.value)} className={`${inputCls} py-1 text-xs`}>
-                <option value="">All accounts</option>
-                {brokers.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span className="ml-auto tabular-nums">
-              {shown.length} of {items.length} holdings
-            </span>
-          </div>
-        )}
-        <ul>
-          {groups.map((g) => (
-            <li key={g.name || "all"} className="list-none">
-              {g.name && (
-                <p className="mt-3 flex items-baseline gap-2 border-b border-line pb-1 text-xs uppercase tracking-wide text-faint">
-                  {g.name}
-                  <span className="normal-case tracking-normal">
-                    {g.rows.length} {g.rows.length === 1 ? "holding" : "holdings"}
-                  </span>
-                </p>
-              )}
-              <ul>{g.rows.map(renderHolding)}</ul>
-            </li>
-          ))}
-          {loaded && items.length === 0 && (
-            <p className="py-4 text-sm text-faint">No holdings yet.</p>
-          )}
-        </ul>
-      </div>
+      )}
 
-      <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium text-subtle">Import holdings (paste)</h3>
-        <HoldingsImport
-          onImported={(n) => {
-            note("ok", `Added ${n} holdings.`);
-            reload();
-            touch();
-          }}
-          onError={(msg) => note("err", msg)}
+      {sections.map((a) => (
+        <AccountHoldings
+          key={a.id}
+          title={a.name}
+          subtitle={a.institution || undefined}
+          accountId={a.id}
+          holdings={holdings.filter((h) => h.account_id === a.id)}
+          accounts={accounts}
+          note={note}
+          onChanged={changed}
         />
-      </div>
+      ))}
+
+      {loose.length > 0 && (
+        <AccountHoldings
+          title="Not in an account"
+          subtitle={
+            <>
+              Use edit to move each into an account
+              {looseBrokers.length > 0 && (
+                <>
+                  , or{" "}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={adoptBrokers}
+                    className="text-accent underline-offset-2 hover:underline disabled:opacity-50"
+                  >
+                    make an account for each broker ({looseBrokers.join(", ")})
+                  </button>
+                </>
+              )}
+              .
+            </>
+          }
+          accountId={null}
+          holdings={loose}
+          accounts={accounts}
+          note={note}
+          onChanged={changed}
+        />
+      )}
+
+      {loaded && sections.length === 0 && loose.length === 0 && (
+        <p className="py-4 text-sm text-faint">
+          No brokerage accounts yet — use &ldquo;+ New account&rdquo;, then add its holdings.
+        </p>
+      )}
+
+      <details className="flex flex-col gap-3">
+        <summary className="cursor-pointer text-sm text-subtle">Import holdings (paste)</summary>
+        <div className="mt-3">
+          <HoldingsImport
+            onImported={(n) => {
+              note("ok", `Added ${n} holdings.`);
+              changed();
+            }}
+            onError={(msg) => note("err", msg)}
+          />
+        </div>
+      </details>
     </div>
   );
 }
@@ -917,47 +1232,11 @@ function HoldingsTab({ note, touch }: TabProps) {
  * manual balance stops counting so the money is never added twice.
  */
 function RetirementTab({ note, touch }: TabProps) {
-  const { items: accounts, loaded: accountsLoaded } =
-    useList<Account>("/api/finance/accounts");
-  const { items: holdings, reload } = useList<Holding>("/api/finance/holdings");
-  const [form, setForm] = useState({
-    account_id: "",
-    ticker: "",
-    shares: "",
-    cost_basis: "",
-    manual_price: "",
-  });
-  const [editingId, setEditingId] = useState<number | null>(null);
-
-  const retirement = accounts.filter((a) => a.type === "retirement");
-
-  async function add(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await api("/api/finance/holdings", {
-        method: "POST",
-        body: JSON.stringify({
-          account_id: Number(form.account_id),
-          ticker: form.ticker,
-          shares: Number(form.shares),
-          cost_basis: form.cost_basis === "" ? null : Number(form.cost_basis),
-          manual_price: form.manual_price === "" ? null : Number(form.manual_price),
-        }),
-      });
-      setForm({ ...form, ticker: "", shares: "", cost_basis: "", manual_price: "" });
-      reload();
-      touch();
-    } catch (err) {
-      note("err", err instanceof Error ? err.message : "Failed");
-    }
-  }
-
-  async function remove(h: Holding) {
-    if (!confirm(`Remove ${h.ticker}? Use this when you've sold all of it.`)) return;
-    await api(`/api/finance/holdings/${h.id}`, { method: "DELETE" });
-    reload();
-    touch();
-  }
+  const { items: accounts, loaded: accountsLoaded } = useList<Account>("/api/finance/accounts");
+  const { items: holdings, reload } = useList<PricedHolding>("/api/finance/holdings");
+  const retirement = accounts
+    .filter((a) => a.type === "retirement")
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   if (accountsLoaded && retirement.length === 0) {
     return (
@@ -970,132 +1249,36 @@ function RetirementTab({ note, touch }: TabProps) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium text-subtle">Add a position</h3>
-        <form onSubmit={add} className="flex flex-wrap items-end gap-2">
-          <Field label="Account">
-            <select
-              required
-              value={form.account_id}
-              onChange={(e) => setForm({ ...form, account_id: e.target.value })}
-              className={inputCls}
-            >
-              <option value="">Select account</option>
-              {retirement.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Ticker">
-            <input
-              required
-              value={form.ticker}
-              onChange={(e) => setForm({ ...form, ticker: e.target.value.toUpperCase() })}
-              className={`${inputCls} w-24`}
-            />
-          </Field>
-          <Field label="Shares">
-            <input
-              required
-              type="number"
-              step="any"
-              min="0"
-              value={form.shares}
-              onChange={(e) => setForm({ ...form, shares: e.target.value })}
-              className={`${inputCls} w-28`}
-            />
-          </Field>
-          <Field label="Cost basis (total $)">
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="optional"
-              value={form.cost_basis}
-              onChange={(e) => setForm({ ...form, cost_basis: e.target.value })}
-              className={`${inputCls} w-32`}
-            />
-          </Field>
-          <Field label="Manual price (if no live quote)">
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="optional"
-              value={form.manual_price}
-              onChange={(e) => setForm({ ...form, manual_price: e.target.value })}
-              className={`${inputCls} w-40`}
-            />
-          </Field>
-          <button className={btnCls}>Add position</button>
-        </form>
-      </div>
-
+    <div className="flex flex-col gap-5">
       {retirement.map((a) => {
         const positions = holdings.filter((h) => h.account_id === a.id);
+        const balance = a.last_balance != null ? fmtUSD(a.last_balance) : "no balance";
         return (
-          <div key={a.id} className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-baseline gap-2">
-              <h3 className="text-sm font-medium text-subtle">{a.name}</h3>
-              {a.institution && (
-                <span className="text-xs text-faint">{a.institution}</span>
-              )}
-              <span className="ml-auto text-xs text-faint">
+          <AccountHoldings
+            key={a.id}
+            title={a.name}
+            subtitle={
+              <>
+                {a.institution && `${a.institution} · `}
                 {positions.length > 0 ? (
                   <>
-                    valued from {positions.length} position
-                    {positions.length === 1 ? "" : "s"} ·{" "}
-                    <span className="line-through">
-                      {a.last_balance != null ? fmtUSD(a.last_balance) : "no balance"}
-                    </span>{" "}
-                    ignored
+                    valued from its positions; manual balance{" "}
+                    <span className="line-through">{balance}</span> ignored
                   </>
                 ) : (
-                  <>
-                    manual balance{" "}
-                    {a.last_balance != null ? fmtUSD(a.last_balance) : "—"}
-                  </>
+                  <>no positions — counts its manual balance ({balance})</>
                 )}
-              </span>
-            </div>
-            <ul>
-              {positions.map((h) =>
-                editingId === h.id ? (
-                  <HoldingEditRow
-                    key={h.id}
-                    holding={h}
-                    accounts={accounts}
-                    onDone={() => {
-                      setEditingId(null);
-                      reload();
-                      touch();
-                    }}
-                    onError={(msg) => note("err", msg)}
-                  />
-                ) : (
-                  <Row key={h.id}>
-                    <span className="text-prose">{h.ticker}</span>
-                    <span className="text-xs text-faint">{holdingSummary(h)}</span>
-                    <span className="ml-auto" />
-                    <button onClick={() => setEditingId(h.id)} className={linkBtnCls}>
-                      edit
-                    </button>
-                    <button onClick={() => remove(h)} className={delBtnCls}>
-                      remove
-                    </button>
-                  </Row>
-                )
-              )}
-              {positions.length === 0 && (
-                <p className="py-3 text-sm text-faint">
-                  No positions yet — this account still counts its manual balance.
-                </p>
-              )}
-            </ul>
-          </div>
+              </>
+            }
+            accountId={a.id}
+            holdings={positions}
+            accounts={accounts}
+            note={note}
+            onChanged={() => {
+              reload();
+              touch();
+            }}
+          />
         );
       })}
 
@@ -1104,7 +1287,7 @@ function RetirementTab({ note, touch }: TabProps) {
         holdings, and refresh on the nightly run. An account with positions is
         valued from them, so its manual balance is ignored rather than added —
         add its uninvested cash (e.g. SPAXX) as ticker {CASH_TICKER} with the
-        dollar amount as shares.
+        dollar amount.
       </p>
     </div>
   );

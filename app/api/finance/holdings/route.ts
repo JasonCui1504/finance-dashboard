@@ -2,13 +2,26 @@ import { NextRequest } from "next/server";
 import { badRequest, requireSession } from "../../../../lib/finance/api";
 import { getDb } from "../../../../lib/finance/db";
 import { CASH_TICKER } from "../../../../lib/finance/prices";
-import { listHoldings } from "../../../../lib/finance/queries";
+import { getLatestPrices, listHoldings } from "../../../../lib/finance/queries";
 import { recomputeSnapshot } from "../../../../lib/finance/snapshot";
 
 export async function GET(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
-  return Response.json(await listHoldings());
+  const [holdings, prices] = await Promise.all([listHoldings(), getLatestPrices()]);
+  // Each holding carries the price it's valued at — the cached quote from the
+  // last refresh, else its manual price — the same rule the snapshot uses.
+  return Response.json(
+    holdings.map((h) => {
+      const quote = prices.get(h.ticker.toUpperCase());
+      return {
+        ...h,
+        price: quote?.price ?? h.manual_price ?? null,
+        price_source: quote ? "quote" : h.manual_price != null ? "manual" : null,
+        price_fetched_at: quote?.fetched_at ?? null,
+      };
+    })
+  );
 }
 
 const TICKER_RE = /^[A-Z0-9.\-]{1,10}$/;
