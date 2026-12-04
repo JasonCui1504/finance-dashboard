@@ -6,6 +6,7 @@ import GroupBreakdown, { type BreakdownCategory, type BreakdownGroup } from "./G
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "./format";
 import SpendingRangeChart, {
   FIXED_COLOR,
+  RETURNED_COLOR,
   SPENT_COLOR,
   shortDate,
   type SpendBucket,
@@ -70,6 +71,32 @@ function shiftYear(d: string, n: number): string {
   x.setUTCFullYear(x.getUTCFullYear() + n);
   return iso(x);
 }
+/** Last day of a "YYYY-MM" month. */
+function monthEnd(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return iso(new Date(Date.UTC(y, m, 0)));
+}
+/** The 1st of the month `n` months from the month of `d`. */
+function shiftMonths(d: string, n: number): string {
+  const x = toDate(d.slice(0, 7) + "-01");
+  x.setUTCMonth(x.getUTCMonth() + n);
+  return iso(x);
+}
+/** How many whole calendar months [from, to] is, or 0 if it starts or ends mid-month. */
+function wholeMonthsIn(from: string, to: string): number {
+  if (!from.endsWith("-01") || to !== monthEnd(to.slice(0, 7))) return 0;
+  const [fy, fm] = from.split("-").map(Number);
+  const [ty, tm] = to.split("-").map(Number);
+  return (ty - fy) * 12 + (tm - fm) + 1;
+}
+/** Share of a month's days that fall inside [from, to]. */
+function monthShare(month: string, from: string, to: string): number {
+  const first = `${month}-01`;
+  const last = monthEnd(month);
+  const a = first > from ? first : from;
+  const b = last < to ? last : to;
+  return a > b ? 0 : dayCount(a, b) / dayCount(first, last);
+}
 function longDate(d: string): string {
   return toDate(d).toLocaleDateString("en-US", {
     month: "short",
@@ -90,11 +117,26 @@ type Totals = {
   byBill: Map<number, number>;
   /** By catKey (see above), card credits under CREDITS. */
   byCategory: Map<string, number>;
+  /** The part of byCategory that came from logged bills. */
+  billsByCategory: Map<string, number>;
 };
 
-/** Net spending in [from, to]; a monthly-only amount counts if its 1st falls inside. */
-function totalsFor(days: Day[], monthly: Monthly[], from: string, to: string): Totals {
-  const t: Totals = { spent: 0, fixed: 0, returned: 0, byCard: new Map(), byBill: new Map(), byCategory: new Map() };
+/**
+ * Net spending in [from, to]. A monthly-only amount counts whole if its 1st
+ * falls inside — or, with `spread`, by the share of its month's days inside,
+ * so two windows of equal length each get about one month of rent whichever
+ * day they start on. Comparisons use `spread`; displayed totals don't.
+ */
+function totalsFor(days: Day[], monthly: Monthly[], from: string, to: string, spread = false): Totals {
+  const t: Totals = {
+    spent: 0,
+    fixed: 0,
+    returned: 0,
+    byCard: new Map(),
+    byBill: new Map(),
+    byCategory: new Map(),
+    billsByCategory: new Map(),
+  };
   const add = <K,>(m: Map<K, number>, k: K, v: number) => m.set(k, (m.get(k) ?? 0) + v);
   for (const d of days) {
     if (d.date < from || d.date > to) continue;
@@ -105,11 +147,31 @@ function totalsFor(days: Day[], monthly: Monthly[], from: string, to: string): T
   }
   for (const m of monthly) {
     const first = `${m.month}-01`;
-    if (first < from || first > to) continue;
-    t.fixed += m.amount;
-    if (m.card_id != null) add(t.byCard, m.card_id, m.amount);
-    if (m.bill_id != null) add(t.byBill, m.bill_id, m.amount);
-    add(t.byCategory, m.bill_id != null ? catKey(m.category_id) : MANUAL, m.amount);
+    const share = spread ? monthShare(m.month, from, to) : first >= from && first <= to ? 1 : 0;
+    if (share === 0) continue;
+    const amount = m.amount * share;
+    t.fixed += amount;
+    if (m.card_id != null) add(t.byCard, m.card_id, amount);
+    if (m.bill_id != null) {
+      add(t.byBill, m.bill_id, amount);
+      add(t.billsByCategory, catKey(m.category_id), amount);
+    }
+    add(t.byCategory, m.bill_id != null ? catKey(m.category_id) : MANUAL, amount);
+  }
+  return t;
+}
+
+/**
+ * Folds amounts under category ids the taxonomy no longer has into
+ * Uncategorized, so the groups always add up to the window's total.
+ */
+function foldUnknown(t: Totals, known: Set<string>): Totals {
+  for (const map of [t.byCategory, t.billsByCategory]) {
+    for (const [k, v] of [...map]) {
+      if (known.has(k)) continue;
+      map.delete(k);
+      map.set(NONE, (map.get(NONE) ?? 0) + v);
+    }
   }
   return t;
 }
@@ -210,14 +272,24 @@ export default function SpendingRange({
     to = custom.from <= custom.to ? custom.to : custom.from;
   }
   const len = dayCount(from, to);
-  // Year to date compares with the same dates last year; any other window
-  // with the same number of days just before it.
+  // Year to date compares with the same dates last year; whole calendar
+  // months with as many whole months just before (Nov 1–30 with Oct 1–31,
+  // not Oct 2–31, which would miss October's rent); any other window with
+  // the same number of days just before it.
+  const months = preset === "ytd" ? 0 : wholeMonthsIn(from, to);
   const [prevFrom, prevTo] =
-    preset === "ytd" ? [shiftYear(from, -1), shiftYear(to, -1)] : [addDays(from, -len), addDays(from, -1)];
+    preset === "ytd"
+      ? [shiftYear(from, -1), shiftYear(to, -1)]
+      : months > 0
+        ? [shiftMonths(from, -months), addDays(from, -1)]
+        : [addDays(from, -len), addDays(from, -1)];
   const barDays = barChoice === "auto" ? autoBarDays(len) : barChoice;
 
-  const cur = totalsFor(days, monthly, from, to);
-  const prev = totalsFor(days, monthly, prevFrom, prevTo);
+  const known = new Set([NONE, MANUAL, CREDITS, ...taxonomy.categories.map((c) => catKey(c.id))]);
+  const cur = foldUnknown(totalsFor(days, monthly, from, to), known);
+  // Both sides of a comparison measured the same way: bills spread by day.
+  const curCmp = foldUnknown(totalsFor(days, monthly, from, to, true), known);
+  const prev = foldUnknown(totalsFor(days, monthly, prevFrom, prevTo, true), known);
   const buckets = bucketsFor(days, monthly, from, to, barDays);
 
   // Only compare when the data reaches back to the start of the earlier
@@ -227,14 +299,33 @@ export default function SpendingRange({
     .sort()[0];
   const comparable = earliest != null && earliest <= prevFrom;
   const net = cur.spent + cur.fixed + cur.returned;
+  const netCmp = curCmp.spent + curCmp.fixed + curCmp.returned;
   const prevNet = prev.spent + prev.fixed + prev.returned;
+  // Only worth saying when spreading bills changed this window's figure.
+  const spreadNote = Math.abs(netCmp - net) >= 0.005 ? " (monthly bills counted by days in each window)" : "";
   // Card data ends at the newest imported transaction; after it the chart
   // shows only bills and monthly totals, which would read as quiet days.
   const lastImported = days.length > 0 ? days[days.length - 1].date : null;
 
-  const changePct = comparable && prevNet > 0 ? ((net - prevNet) / prevNet) * 100 : null;
-  const prevLabel = preset === "ytd" ? "same period last year" : `previous ${len} days`;
-  const prevShort = preset === "ytd" ? "last year" : `prior ${len} days`;
+  const changePct = comparable && prevNet > 0 ? ((netCmp - prevNet) / prevNet) * 100 : null;
+  const prevMonthName = (opts: Intl.DateTimeFormatOptions) =>
+    toDate(prevFrom).toLocaleDateString("en-US", { ...opts, timeZone: "UTC" });
+  const prevLabel =
+    preset === "ytd"
+      ? "the same period last year"
+      : months === 1
+        ? prevMonthName({ month: "long", year: "numeric" })
+        : months > 1
+          ? `the previous ${months} months`
+          : `the previous ${len} days`;
+  const prevShort =
+    preset === "ytd"
+      ? "last year"
+      : months === 1
+        ? prevMonthName({ month: "short" })
+        : months > 1
+          ? `prior ${months} months`
+          : `prior ${len} days`;
 
   const credits = cur.byCategory.get(CREDITS) ?? 0;
   // Monthly budgets scaled to the window's length.
@@ -248,41 +339,60 @@ export default function SpendingRange({
     key,
     name,
     total: cur.byCategory.get(key) ?? 0,
+    cmpTotal: curCmp.byCategory.get(key) ?? 0,
     prev: comparable ? (prev.byCategory.get(key) ?? 0) : null,
     budget,
     merchants: tops.get(key) ?? [],
   });
   const sum = (rows: BreakdownCategory[], f: (r: BreakdownCategory) => number | null) =>
     rows.some((r) => f(r) == null) ? null : rows.reduce((s, r) => s + (f(r) ?? 0), 0);
-  // Groups keep their colour by position (Fixed is always the first slot),
-  // so a colour means the same group in every window.
-  const groupRows: BreakdownGroup[] = taxonomy.groups.map((g, i) => {
-    const cats = taxonomy.categories
-      .filter((c) => c.group_id === g.id)
-      .map((c) => row(catKey(c.id), c.name, catBudget.get(c.id) ?? null))
-      .sort((a, b) => b.total - a.total);
+  // A group holding both logged bills and card charges says how much of
+  // each, since the Bills figure above counts only the former.
+  const mixNote = (cats: BreakdownCategory[], total: number): string | undefined => {
+    const billed = cats.reduce((s, c) => s + (cur.billsByCategory.get(c.key) ?? 0), 0);
+    const carded = total - billed;
+    if (Math.abs(billed) < 0.005 || Math.abs(carded) < 0.005) return undefined;
+    return `${fmtUSD(billed)} in bills ${carded < 0 ? "−" : "+"} ${fmtUSD(Math.abs(carded))} on cards`;
+  };
+  const group = (key: string, name: string, color: string, budget: number | null, cats: BreakdownCategory[]): BreakdownGroup => {
+    const total = cats.reduce((s, c) => s + c.total, 0);
     return {
-      key: `g${g.id}`,
-      name: g.name,
-      color: SLOTS[i] ?? OTHER,
-      total: cats.reduce((s, c) => s + c.total, 0),
+      key,
+      name,
+      color,
+      total,
+      cmpTotal: cats.reduce((s, c) => s + c.cmpTotal, 0),
       prev: sum(cats, (c) => c.prev),
-      budget: groupBudget.get(g.id) ?? null,
+      budget,
       merchants: [],
       categories: cats,
+      note: mixNote(cats, total),
     };
-  });
-  const unsorted = [row(NONE, "Uncategorized", null), row(MANUAL, "Card totals (no statement)", null)];
-  groupRows.push({
-    key: "unsorted",
-    name: "Uncategorized",
-    color: OTHER,
-    total: unsorted.reduce((s, c) => s + c.total, 0),
-    prev: sum(unsorted, (c) => c.prev),
-    budget: null,
-    merchants: [],
-    categories: unsorted,
-  });
+  };
+  // Groups keep their colour by position (Fixed is always the first slot),
+  // so a colour means the same group in every window.
+  const groupRows: BreakdownGroup[] = taxonomy.groups.map((g, i) =>
+    group(
+      `g${g.id}`,
+      g.name,
+      SLOTS[i] ?? OTHER,
+      groupBudget.get(g.id) ?? null,
+      taxonomy.categories
+        .filter((c) => c.group_id === g.id)
+        .map((c) => row(catKey(c.id), c.name, catBudget.get(c.id) ?? null))
+        .sort((a, b) => b.total - a.total)
+    )
+  );
+  groupRows.push(
+    group("unsorted", "Uncategorized", OTHER, null, [
+      row(NONE, "Uncategorized", null),
+      row(MANUAL, "Card totals (no statement)", null),
+    ])
+  );
+  // Card credits reimburse spending in other groups, so they're a line of
+  // their own rather than part of any group; listing them is what makes the
+  // groups add up to the net total at the top.
+  const creditsRow: BreakdownGroup = { ...row(CREDITS, "Card credits", null), color: RETURNED_COLOR, categories: [] };
   // Only what has activity in the window, biggest first.
   const cardRows = cards
     .map((c) => ({ key: `card-${c.id}`, name: c.name, amount: cur.byCard.get(c.id) ?? 0 }))
@@ -368,7 +478,7 @@ export default function SpendingRange({
               <span
                 className="ml-2"
                 style={{ color: changePct <= 0 ? DELTA_UP : DELTA_DOWN }}
-                title={`${prevLabel}: ${fmtUSD(prevNet)}`}
+                title={`${prevLabel[0].toUpperCase()}${prevLabel.slice(1)}: ${fmtUSD(prevNet)}${spreadNote}`}
               >
                 {fmtPct(changePct, 0)} vs {prevShort}
               </span>
@@ -450,27 +560,26 @@ export default function SpendingRange({
       </div>
 
       <div className="border-t border-line pt-5">
-        <div className="mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <p className="text-xs text-faint">By group · click one for its categories and merchants</p>
-          {credits !== 0 && (
-            <span className="text-xs text-faint">
-              total includes <span className="tabular-nums text-[#17a06b]">{fmtUSD(credits)}</span> of card credits
-            </span>
-          )}
-        </div>
+        <p className="mb-4 text-xs text-faint">By group · click one for its categories and merchants</p>
         <div className="grid gap-6 lg:grid-cols-[minmax(0,400px)_1fr]">
           <CategoryDonut
             slices={groupRows
               .filter((g) => g.total > 0)
               .map((g) => ({ label: g.name, value: g.total, color: g.color }))}
+            adjustments={credits !== 0 ? [{ label: "Card credits", value: credits, color: RETURNED_COLOR }] : []}
+            net={net}
           />
           <div>
             <p className="mb-2 text-xs text-faint">
               Net of returns
               {budgets.length > 0 ? ` · vs budget scaled to ${len} days` : ""}
-              {comparable ? ` · % vs ${prevLabel}` : ""}
+              {comparable ? ` · % vs ${prevLabel}${spreadNote}` : ""}
             </p>
-            <GroupBreakdown groups={groupRows} trendLabel={`vs the ${prevLabel}`} />
+            <GroupBreakdown
+              groups={credits !== 0 ? [...groupRows, creditsRow] : groupRows}
+              net={net}
+              trendLabel={`vs ${prevLabel}`}
+            />
           </div>
         </div>
       </div>

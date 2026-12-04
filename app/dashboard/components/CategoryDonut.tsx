@@ -32,7 +32,20 @@ function arcPath(cx: number, cy: number, r: number, a0: number, a1: number): str
   return `M${x0.toFixed(2)},${y0.toFixed(2)}A${r},${r} 0 ${large} 1 ${x1.toFixed(2)},${y1.toFixed(2)}`;
 }
 
-export default function CategoryDonut({ slices }: { slices: Slice[] }) {
+export default function CategoryDonut({
+  slices,
+  adjustments = [],
+  net,
+}: {
+  slices: Slice[];
+  /**
+   * Amounts that aren't a share of spending (card credits): listed under the
+   * legend, not drawn, so the legend adds up to `net`.
+   */
+  adjustments?: Slice[];
+  /** Shown in the centre in place of the slices' sum when given. */
+  net?: number;
+}) {
   const [{ mounted, instant }, setAnim] = useState({ mounted: false, instant: false });
   useEffect(() => {
     const reduced = prefersReducedMotion();
@@ -133,10 +146,10 @@ export default function CategoryDonut({ slices }: { slices: Slice[] }) {
           </path>
         ))}
         <text x={c} y={c - 10} textAnchor="middle" fontSize="11" fill="#8aa498">
-          {hover == null ? "Spend" : arcs[hover].label}
+          {hover == null ? (net == null ? "Spend" : "Net") : arcs[hover].label}
         </text>
         <text x={c} y={c + 8} textAnchor="middle" fontSize="15" fill="#deeade">
-          {fmtUSD(hover == null ? total : arcs[hover].value)}
+          {fmtUSD(hover == null ? (net ?? total) : arcs[hover].value)}
         </text>
         {hover != null && (
           <text x={c} y={c + 24} textAnchor="middle" fontSize="11" fill="#8aa498">
@@ -178,6 +191,23 @@ export default function CategoryDonut({ slices }: { slices: Slice[] }) {
                   </span>
                 </div>
               ))}
+          </li>
+        ))}
+        {adjustments.map((a, i) => (
+          <li
+            key={a.label}
+            className={`flex items-center gap-2.5 ${i === 0 ? "border-t border-line pt-2.5" : ""}`}
+            style={{ opacity: hover == null ? 1 : 0.5 }}
+          >
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              style={{ background: a.color ?? OTHER }}
+              aria-hidden
+            />
+            <span className="text-subtle">{a.label}</span>
+            <span className="ml-auto pl-4 text-prose tabular-nums">{fmtUSD(a.value)}</span>
+            {/* Not a share of spending, so no percentage. */}
+            <span className="w-11" aria-hidden />
           </li>
         ))}
       </ul>
