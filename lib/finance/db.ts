@@ -182,6 +182,17 @@ const SCHEMA = [
     amount REAL NOT NULL,
     UNIQUE (bill_id, month)
   )`,
+  // Month-end checklist: card statements / bills ticked off by hand as
+  // recorded for a month (kind 'card' -> credit_cards.id, 'bill' -> bills.id).
+  // Logged bills and imported transactions count on their own; this is for
+  // the ones that can't be detected, like a card with nothing on it.
+  `CREATE TABLE IF NOT EXISTS checklist_marks (
+    kind TEXT NOT NULL CHECK (kind IN ('card','bill')),
+    ref_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (kind, ref_id, month)
+  )`,
   // The local model's daily brief (lib/finance/brief.ts), one per local date.
   `CREATE TABLE IF NOT EXISTS ai_briefs (
     date TEXT PRIMARY KEY,

@@ -53,6 +53,7 @@ export async function DELETE(request: NextRequest, ctx: Ctx) {
   await db.batch(
     [
       { sql: "DELETE FROM bill_payments WHERE bill_id = ?", args: [id] },
+      { sql: "DELETE FROM checklist_marks WHERE kind = 'bill' AND ref_id = ?", args: [id] },
       { sql: "DELETE FROM bills WHERE id = ?", args: [id] },
     ],
     "write"

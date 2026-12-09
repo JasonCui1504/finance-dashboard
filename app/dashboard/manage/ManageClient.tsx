@@ -2103,7 +2103,212 @@ function BillsSection({ note, touch }: TabProps) {
   );
 }
 
-function SpendingTab({ note, touch }: TabProps) {
+type ChecklistData = {
+  cards: { id: number; name: string }[];
+  bills: { id: number; name: string; start_month: string }[];
+  activity: { card_id: number; month: string; count: number; last_date: string }[];
+  card_totals: { card_id: number; month: string }[];
+  bill_logs: { bill_id: number; month: string }[];
+  marks: { kind: "card" | "bill"; ref_id: number; month: string }[];
+};
+type ChecklistItem = {
+  kind: "card" | "bill";
+  id: number;
+  name: string;
+  /** How it counts as recorded without a manual tick, if it does. */
+  auto: string | null;
+  marked: boolean;
+};
+
+/** "2026-11-14" -> "Nov 14" */
+function shortDay(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function lastDayOfMonth(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+
+/** Which cards and bills belong on a month's checklist, and their status. */
+function checklistFor(data: ChecklistData, month: string): ChecklistItem[] {
+  const marked = (kind: "card" | "bill", id: number) =>
+    data.marks.some((x) => x.kind === kind && x.ref_id === id && x.month === month);
+
+  const cards = data.cards.flatMap((c): ChecklistItem[] => {
+    // A card only joins the checklist from the first month anything was
+    // recorded for it, so adding a card doesn't flag years of old months.
+    const months = [
+      ...data.activity.filter((a) => a.card_id === c.id).map((a) => a.month),
+      ...data.card_totals.filter((t) => t.card_id === c.id).map((t) => t.month),
+      ...data.marks.filter((x) => x.kind === "card" && x.ref_id === c.id).map((x) => x.month),
+    ].sort();
+    if (months.length > 0 && months[0] > month) return [];
+    const act = data.activity.find((a) => a.card_id === c.id && a.month === month);
+    let auto: string | null = null;
+    if (act) {
+      const partial = act.last_date < lastDayOfMonth(month);
+      auto = `${act.count} ${act.count === 1 ? "transaction" : "transactions"} imported${
+        partial ? `, through ${shortDay(act.last_date)}` : ""
+      }`;
+    } else if (data.card_totals.some((t) => t.card_id === c.id && t.month === month)) {
+      auto = "monthly total entered";
+    }
+    return [{ kind: "card", id: c.id, name: c.name, auto, marked: marked("card", c.id) }];
+  });
+
+  const bills = data.bills
+    .filter((b) => b.start_month <= month)
+    .map((b): ChecklistItem => ({
+      kind: "bill",
+      id: b.id,
+      name: b.name,
+      auto: data.bill_logs.some((l) => l.bill_id === b.id && l.month === month) ? "logged" : null,
+      marked: marked("bill", b.id),
+    }));
+
+  return [...cards, ...bills];
+}
+
+const isDone = (i: ChecklistItem) => i.auto !== null || i.marked;
+
+/**
+ * Month-end checklist: has each card's statement been imported (or its total
+ * entered) and each bill been logged for the month? Imported transactions,
+ * card totals and logged bills tick themselves; anything else (a card with no
+ * activity, a bill skipped that month) can be ticked by hand.
+ */
+function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
+  const [data, setData] = useState<ChecklistData | null>(null);
+  const [month, setMonth] = useState(() => recentMonths(currentMonth(), 2)[1]);
+  const [ownRev, setOwnRev] = useState(0);
+
+  useEffect(() => {
+    api<ChecklistData>("/api/finance/checklist")
+      .then(setData)
+      .catch((e) => note("err", e instanceof Error ? e.message : "Couldn't load the checklist"));
+  }, [rev, ownRev, note]);
+
+  async function setMarked(item: ChecklistItem, done: boolean) {
+    try {
+      await api("/api/finance/checklist", {
+        method: "PUT",
+        body: JSON.stringify({ kind: item.kind, ref_id: item.id, month, done }),
+      });
+      setOwnRev((r) => r + 1);
+    } catch (e) {
+      note("err", e instanceof Error ? e.message : "Failed");
+    }
+  }
+
+  if (!data || (data.cards.length === 0 && data.bills.length === 0)) return null;
+
+  const items = checklistFor(data, month);
+  const doneCount = items.filter(isDone).length;
+  const months = recentMonths(currentMonth(), 6).reverse();
+  const groups = [
+    { label: "Card statements", items: items.filter((i) => i.kind === "card") },
+    { label: "Bills", items: items.filter((i) => i.kind === "bill") },
+  ].filter((g) => g.items.length > 0);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <h3 className="text-sm font-medium text-subtle">Monthly checklist</h3>
+        <p className="mt-1 text-xs text-faint">
+          Whether each card statement and bill is in for the month. Imports, card
+          totals and logged bills tick themselves; mark the rest done by hand (a
+          card you didn&apos;t use, a bill that skipped a month).
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {months.map((m) => {
+          const its = checklistFor(data, m);
+          const n = its.filter(isDone).length;
+          const complete = its.length > 0 && n === its.length;
+          return (
+            <button
+              key={m}
+              onClick={() => setMonth(m)}
+              className={`flex flex-col items-start rounded-md border px-2.5 py-1 text-left transition-colors ${
+                m === month ? "border-accent" : "border-line hover:border-accent-dim"
+              }`}
+            >
+              <span className="text-xs text-prose">{billMonth(m)}</span>
+              <span className={`text-[11px] tabular-nums ${complete ? "text-[#17a06b]" : "text-faint"}`}>
+                {its.length === 0 ? "—" : complete ? "✓ all in" : `${n} of ${its.length}`}
+              </span>
+            </button>
+          );
+        })}
+        <input
+          type="month"
+          aria-label="Other month"
+          value={month}
+          onChange={(e) => e.target.value && setMonth(e.target.value)}
+          className={`${inputCls} self-center`}
+        />
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-lg border border-line bg-canvas/40 p-3">
+        <p className="text-sm text-prose">
+          {billMonth(month, true)}
+          <span className={`ml-2 text-xs ${items.length > 0 && doneCount === items.length ? "text-[#17a06b]" : "text-faint"}`}>
+            {items.length === 0
+              ? "nothing to record for this month"
+              : doneCount === items.length
+                ? "✓ everything recorded"
+                : `${doneCount} of ${items.length} recorded`}
+          </span>
+        </p>
+        {groups.map((g) => (
+          <div key={g.label}>
+            <p className="text-xs text-faint">{g.label}</p>
+            <ul>
+              {g.items.map((i) => (
+                <li key={`${i.kind}-${i.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-line py-1.5 text-sm">
+                  <span className={`w-4 ${isDone(i) ? "text-[#17a06b]" : "text-faint"}`}>
+                    {isDone(i) ? "✓" : "○"}
+                  </span>
+                  <span className="w-40 truncate text-prose">{i.name}</span>
+                  <span className={`text-xs ${isDone(i) ? "text-subtle" : "text-faint"}`}>
+                    {i.auto ?? (i.marked ? "marked done" : i.kind === "card" ? "no statement yet" : "not logged")}
+                  </span>
+                  <span className="ml-auto" />
+                  {i.marked ? (
+                    <button onClick={() => setMarked(i, false)} className={linkBtnCls}>
+                      unmark
+                    </button>
+                  ) : (
+                    !i.auto && (
+                      <button onClick={() => setMarked(i, true)} className={linkBtnCls}>
+                        mark done
+                      </button>
+                    )
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SpendingTab({ note, touch: parentTouch }: TabProps) {
+  // Bump the checklist whenever spending data changes here.
+  const [rev, setRev] = useState(0);
+  const touch = useCallback(() => {
+    parentTouch();
+    setRev((r) => r + 1);
+  }, [parentTouch]);
   const { items: cards, loaded: cardsLoaded, reload: reloadCards } =
     useList<CreditCard>("/api/finance/credit-cards");
   const { items: payments, reload: reloadPayments } =
@@ -2141,6 +2346,7 @@ function SpendingTab({ note, touch }: TabProps) {
       });
       setCardForm({ name: "", issuer: "" });
       reloadCards();
+      setRev((r) => r + 1);
     } catch (err) {
       note("err", err instanceof Error ? err.message : "Failed");
     }
@@ -2344,6 +2550,8 @@ function SpendingTab({ note, touch }: TabProps) {
 
   return (
     <div className="flex flex-col gap-8">
+      <MonthlyChecklist note={note} rev={rev} />
+
       {/* Credit cards */}
       <div className="flex flex-col gap-3">
         <h3 className="text-sm font-medium text-subtle">Credit cards</h3>

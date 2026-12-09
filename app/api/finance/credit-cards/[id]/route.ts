@@ -34,6 +34,7 @@ export async function DELETE(request: NextRequest, ctx: Ctx) {
   const db = await getDb();
   // card_payments cascade via FK, but delete explicitly in case FKs are off.
   await db.execute({ sql: "DELETE FROM card_payments WHERE card_id = ?", args: [id] });
+  await db.execute({ sql: "DELETE FROM checklist_marks WHERE kind = 'card' AND ref_id = ?", args: [id] });
   await db.execute({ sql: "DELETE FROM credit_cards WHERE id = ?", args: [id] });
   return Response.json({ ok: true });
 }
