@@ -17,6 +17,8 @@ import {
   getCategorySpendByMonth,
   getLatestPrices,
   getMonthlySpending,
+  getLastTransactionDate,
+  monthPace,
   getSettings,
   getSnapshotHistory,
   listAccounts,
@@ -86,7 +88,7 @@ export async function buildBriefFacts(now = new Date()): Promise<{ facts: string
   const thisMonth = today.slice(0, 7);
   const db = await getDb();
 
-  const [history, settings, accounts, holdings, prices, cds, budgets, categoryByMonth, monthly, income] =
+  const [history, settings, accounts, holdings, prices, cds, budgets, categoryByMonth, monthly, income, lastTxDate] =
     await Promise.all([
       getSnapshotHistory(400),
       getSettings(),
@@ -98,6 +100,7 @@ export async function buildBriefFacts(now = new Date()): Promise<{ facts: string
       getCategorySpendByMonth(),
       getMonthlySpending(13),
       listIncomeStreams(),
+      getLastTransactionDate(),
     ]);
 
   const facts: string[] = [`Today: ${today}`];
@@ -256,7 +259,9 @@ export async function buildBriefFacts(now = new Date()): Promise<{ facts: string
   // --- Cash, spending, budgets ---
   const bank = accounts.filter((a) => a.type === "bank");
   const cash = bank.reduce((s, a) => s + (a.last_balance ?? 0), 0);
-  const prior = monthly.filter((m) => m.month < thisMonth).slice(-6);
+  // Complete months only: a first month the data starts partway through
+  // would drag the average down.
+  const prior = monthly.filter((m) => m.month < thisMonth && !m.partial).slice(-6);
   const avgSpend = prior.length ? prior.reduce((s, m) => s + m.total, 0) / prior.length : 0;
   if (!hidden.has("bank") && bank.length) {
     facts.push(`Bank cash: ${usd(cash)}`);
@@ -273,12 +278,19 @@ export async function buildBriefFacts(now = new Date()): Promise<{ facts: string
   }
   if (avgSpend > 0) {
     facts.push(`Average monthly spending (last ${prior.length} complete months): ${usd(avgSpend)}`);
-    const spent = monthly.find((m) => m.month === thisMonth)?.total ?? 0;
+    const current = monthly.find((m) => m.month === thisMonth);
+    const spent = current?.total ?? 0;
     const dayOfMonth = Number(today.slice(8, 10));
     const daysInMonth = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0).getDate();
-    const pace = dayOfMonth >= 7 ? (spent / dayOfMonth) * daysInMonth : null;
+    // Bills count whole and card spending projects from the days its
+    // statements cover: spreading rent paid on the 1st over a few days, or
+    // dividing by days with no statement yet, read as a spending spree.
+    const pace = monthPace(current, lastTxDate, today);
     facts.push(
-      `Spending so far in ${thisMonth}: ${usd(spent)} on day ${dayOfMonth} of ${daysInMonth}${pace != null ? `; on pace for ${usd(pace)}` : ""}`
+      `Spending so far in ${thisMonth}: ${usd(spent)} on day ${dayOfMonth} of ${daysInMonth}` +
+        (pace != null
+          ? `; on pace for ${usd(pace)}`
+          : ` (card statements for ${thisMonth} ${lastTxDate?.slice(0, 7) === thisMonth ? "cover under a week" : "not imported yet"}; mostly bills)`)
     );
     if (pace != null && pace > avgSpend * 1.2) {
       signals.push(`[warning] Spending is on pace for ${usd(pace)} this month, above the ${usd(avgSpend)} average.`);

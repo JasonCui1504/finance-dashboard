@@ -134,26 +134,53 @@ export function normalizeDescription(description: string): string {
  * Kept to two words; a rule can be widened or narrowed by editing it.
  */
 export function merchantKey(description: string): string {
-  const words = normalizeDescription(description)
-    .split(" ")
-    // Strip digit runs rather than dropping the whole word, or a descriptor
-    // like HOTELCOM720789320459HOTELS.COM loses its merchant entirely and the
-    // key collapses onto the trailing state code.
-    .map((w) => w.replace(/\d+/g, "").replace(/^[^a-z]+|[^a-z.&/]+$/g, ""))
-    // Three characters filters out state codes and leftovers like "t-".
-    .filter((w) => w.length >= 3);
-  return words.slice(0, 2).join(" ");
+  return merchantWords(description).split(" ").slice(0, 2).join(" ");
 }
 
-/** A rule matches when the normalized description starts with its key. */
+/** The description reduced the way merchantKey reduces it, every word kept. */
+function merchantWords(description: string): string {
+  return (
+    normalizeDescription(description)
+      .split(" ")
+      // Strip digit runs rather than dropping the whole word, or a descriptor
+      // like HOTELCOM720789320459HOTELS.COM loses its merchant entirely and the
+      // key collapses onto the trailing state code.
+      .map((w) => w.replace(/\d+/g, "").replace(/^[^a-z]+|[^a-z.&/]+$/g, ""))
+      // Three characters filters out state codes and leftovers like "t-".
+      .filter((w) => w.length >= 3)
+      .join(" ")
+  );
+}
+
+/**
+ * A rule matches when the description starts with its key, compared either
+ * as written (for keys typed by hand) or reduced the way a learned key was
+ * made. Without the reduced form a learned key like "lime rides" (from
+ * "LIME*2 RIDES") never matched the next "LIME*5 RIDES", so a category picked
+ * by hand didn't stick on the next import.
+ */
 export function matchMerchantRule<T extends { match_key: string }>(
   description: string,
   rules: T[]
 ): T | null {
   const normalized = normalizeDescription(description);
+  const reduced = merchantWords(description);
   // Longest key first, so a narrow rule beats a broad one.
   const sorted = [...rules].sort((a, b) => b.match_key.length - a.match_key.length);
-  return sorted.find((r) => normalized.startsWith(r.match_key)) ?? null;
+  return (
+    sorted.find((r) => r.match_key && (normalized.startsWith(r.match_key) || reduced.startsWith(r.match_key))) ?? null
+  );
+}
+
+/**
+ * Category guess without a taught rule: the keyword rules first, then the
+ * issuer's label. The keywords name merchants; the issuer's label is its
+ * merchant-code bucket, which is often off for this kind of spending (Chase
+ * files Lime scooters under Entertainment and TSA PreCheck under Bills &
+ * Utilities; Capital One files Safeway and Costco under Merchandise).
+ */
+export function autoCategorySlug(description: string, issuerCategory: string | null | undefined): CategorySlug | null {
+  return categorizeSlug(description) ?? issuerSlug(issuerCategory);
 }
 
 /** "trader joe" → "Trader Joe": a readable merchant name from a rule key. */

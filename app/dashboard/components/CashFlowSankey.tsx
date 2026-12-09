@@ -44,19 +44,24 @@ export default function CashFlowSankey({ periods }: { periods: FlowPeriod[] }) {
   }
 
   const cats = p.categories.filter((c) => c.total > 0).sort((a, b) => b.total - a.total);
-  const spend = cats.reduce((s, c) => s + c.total, 0);
+  // Card credits, and categories where refunds outweighed purchases, are
+  // money coming back. A band can't be negative, so they flow in beside
+  // take-home; dropping them overstated spending and understated savings.
+  const credits = -p.categories.filter((c) => c.total < 0).reduce((s, c) => s + c.total, 0);
+  const spend = cats.reduce((s, c) => s + c.total, 0) - credits;
   const saved = p.net - spend;
   const deficit = Math.max(0, -saved);
 
   const nodes: Node[] = [
     { id: "gross", label: "Gross pay", col: 0, value: p.gross, color: NET },
+    { id: "credits", label: "Credits & refunds", col: 0, value: credits, color: NET },
     ...(deficit > 0 ? [{ id: "deficit", label: "From savings", col: 0, value: deficit, color: DEFICIT }] : []),
     { id: "tax", label: "Taxes", col: 1, value: p.tax, color: TAX },
     {
       id: "net",
-      label: deficit > 0 ? "Take-home + savings" : "Take-home",
+      label: deficit > 0 ? "Take-home + savings" : credits > 0 ? "Take-home + credits" : "Take-home",
       col: 1,
-      value: p.net + deficit,
+      value: p.net + credits + deficit,
       color: NET,
     },
     ...cats.map((c) => ({ id: `cat:${c.name}`, label: c.name, col: 2, value: c.total, color: SPEND })),
@@ -65,6 +70,7 @@ export default function CashFlowSankey({ periods }: { periods: FlowPeriod[] }) {
   const links: Link[] = [
     { source: "gross", target: "tax", value: p.tax },
     { source: "gross", target: "net", value: p.net },
+    { source: "credits", target: "net", value: credits },
     { source: "deficit", target: "net", value: deficit },
     ...cats.map((c) => ({ source: "net", target: `cat:${c.name}`, value: c.total })),
     { source: "net", target: "saved", value: Math.max(0, saved) },
@@ -131,7 +137,8 @@ export default function CashFlowSankey({ periods }: { periods: FlowPeriod[] }) {
           ))}
         </select>
         <span className="tabular-nums">
-          Spent <span className="text-prose">{fmtUSD(spend, 0)}</span> of{" "}
+          Spent <span className="text-prose">{fmtUSD(spend, 0)}</span>
+          {credits > 0 ? ` (net of ${fmtUSD(credits, 0)} credits & refunds)` : ""} of{" "}
           {fmtUSD(p.net, 0)} take-home ·{" "}
           {saved >= 0 ? (
             <>

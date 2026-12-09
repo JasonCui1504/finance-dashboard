@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../../lib/finance/api";
 import { getDb } from "../../../../../lib/finance/db";
 import { merchantKey } from "../../../../../lib/finance/categories";
+import { creditKey, matchBenefit } from "../../../../../lib/finance/cardCredits";
 import { categoryLabel, resolveCategoryId } from "../../../../../lib/finance/taxonomy";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -17,15 +18,47 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   const db = await getDb();
 
   if (typeof b.is_card_credit === "boolean") {
-    // Unmarking a credit drops its benefit attribution too — an ordinary
-    // refund has no benefit to count against.
-    await db.execute({
-      sql: b.is_card_credit
-        ? "UPDATE transactions SET is_card_credit = 1 WHERE id = ?"
-        : "UPDATE transactions SET is_card_credit = 0, benefit_id = NULL WHERE id = ?",
+    const rs = await db.execute({
+      sql: "SELECT card_id, description, benefit_id FROM transactions WHERE id = ?",
       args: [id],
     });
-    return Response.json({ ok: true });
+    if (!rs.rows.length) return badRequest("Unknown transaction");
+    const cardId = Number(rs.rows[0].card_id);
+    const description = String(rs.rows[0].description);
+    // With `matching`, every row of the same credit on this card follows:
+    // the credit itself and the issuer's reversals of it.
+    let ids = [id];
+    if (b.matching === true) {
+      const same = await db.execute({
+        sql: "SELECT id, description FROM transactions WHERE card_id = ?",
+        args: [cardId],
+      });
+      const key = creditKey(description);
+      ids = same.rows.filter((r) => creditKey(String(r.description)) === key).map((r) => Number(r.id));
+    }
+    let benefit: number | null = null;
+    if (b.is_card_credit) {
+      const benefits = await db.execute("SELECT id, card_id, name FROM card_benefits");
+      benefit =
+        (rs.rows[0].benefit_id == null ? null : Number(rs.rows[0].benefit_id)) ??
+        matchBenefit(
+          description,
+          cardId,
+          benefits.rows.map((r) => ({ id: Number(r.id), card_id: Number(r.card_id), name: String(r.name) }))
+        );
+    }
+    // Marked by hand, so detection never flips it back. Unmarking a credit
+    // drops its benefit attribution too — an ordinary refund has none.
+    await db.batch(
+      ids.map((rowId) => ({
+        sql: b.is_card_credit
+          ? "UPDATE transactions SET is_card_credit = 1, benefit_id = COALESCE(benefit_id, ?), card_credit_source = 'user' WHERE id = ?"
+          : "UPDATE transactions SET is_card_credit = 0, benefit_id = NULL, card_credit_source = 'user' WHERE id = ?",
+        args: b.is_card_credit ? [benefit, rowId] : [rowId],
+      })),
+      "write"
+    );
+    return Response.json({ ok: true, changed: ids.length });
   }
 
   if ("benefit_id" in b) {

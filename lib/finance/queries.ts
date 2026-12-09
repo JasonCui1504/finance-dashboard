@@ -80,7 +80,20 @@ export type CardPayment = {
   note: string | null;
 };
 
-export type MonthlySpending = { month: string; total: number };
+export type MonthlySpending = {
+  month: string;
+  total: number;
+  /** Card spending (imported transactions, or a manual total). */
+  cards: number;
+  /** Logged bills. */
+  bills: number;
+  /**
+   * Missing spending, so averages leave it out: the first month of data when
+   * it starts mid-month (after the 7th), or a month whose card statements
+   * aren't all in yet (see cardsStillOpen).
+   */
+  partial: boolean;
+};
 
 export type Transaction = {
   id: number;
@@ -383,9 +396,11 @@ export async function getBenefitProgress(
 ): Promise<BenefitProgress[]> {
   const db = await getDb();
   const rs = await db.execute({
+    // Net: a reversal (the issuer clawing a credit back) cancels the credit
+    // rather than counting as more of the benefit used.
     sql: `SELECT benefit_id,
-                 SUM(ABS(amount)) AS used,
-                 COUNT(DISTINCT substr(date, 1, 7)) AS months_used
+                 MAX(0, -SUM(amount)) AS used,
+                 COUNT(DISTINCT CASE WHEN amount < 0 THEN substr(date, 1, 7) END) AS months_used
           FROM transactions
           WHERE is_card_credit = 1
             AND benefit_id IS NOT NULL
@@ -463,18 +478,49 @@ export async function getTickerIndustries(): Promise<Map<string, string>> {
   return new Map(rs.rows.map((r) => [String(r.ticker), String(r.industry)]));
 }
 
-/** Card charges per day since `from` (YYYY-MM-DD); credits and refunds excluded. */
+/**
+ * Card purchases per day since `from` (YYYY-MM-DD), for the heatmap. Refunds
+ * land on a later day, so a purchase you got all your money back for would
+ * still show as a heavy day: each full refund is matched to its purchase
+ * (same card, same merchant, same amount, refund on or after it) and both
+ * are left out. Partial refunds don't cancel anything. Card credits and
+ * their reversals aren't purchases and never count.
+ */
 export async function getDailySpending(
   from: string
 ): Promise<{ date: string; total: number }[]> {
   const db = await getDb();
   const rs = await db.execute({
-    sql: `SELECT date, SUM(amount) AS total FROM transactions
-          WHERE amount > 0 AND date >= ?
-          GROUP BY date ORDER BY date`,
+    sql: `SELECT id, date, card_id, description, amount FROM transactions
+          WHERE is_card_credit = 0 AND amount != 0 AND date >= ?
+          -- Purchases before refunds within a day, so a same-day refund finds its purchase.
+          ORDER BY date, amount DESC, id`,
     args: [from],
   });
-  return rs.rows.map((r) => ({ date: String(r.date), total: num(r.total) }));
+  // "Refund: Hotels.com" and "Hotels.com" are the same merchant.
+  const key = (cardId: number, description: string, cents: number) =>
+    `${cardId}|${merchantKey(description.replace(/^\s*refund\b:?/i, ""))}|${cents}`;
+  // Purchases not yet matched to a refund, oldest first, per key.
+  const open = new Map<string, { date: string; cancelled: boolean }[]>();
+  const purchases: { date: string; amount: number; ref: { cancelled: boolean } }[] = [];
+  for (const r of rs.rows) {
+    const amount = num(r.amount);
+    const cents = Math.round(Math.abs(amount) * 100);
+    const k = key(num(r.card_id), String(r.description), cents);
+    if (amount > 0) {
+      const ref = { date: String(r.date), cancelled: false };
+      open.set(k, [...(open.get(k) ?? []), ref]);
+      purchases.push({ date: ref.date, amount, ref });
+    } else {
+      const match = open.get(k)?.find((p) => !p.cancelled);
+      if (match) match.cancelled = true;
+    }
+  }
+  const byDay = new Map<string, number>();
+  for (const p of purchases) {
+    if (!p.ref.cancelled) byDay.set(p.date, (byDay.get(p.date) ?? 0) + p.amount);
+  }
+  return [...byDay.entries()].map(([date, total]) => ({ date, total }));
 }
 
 export async function listBills(): Promise<Bill[]> {
@@ -531,16 +577,74 @@ async function cardMonthTotals(): Promise<Map<string, number>> {
 
 /** Total spending per month, oldest first (last `limit` months present). */
 export async function getMonthlySpending(limit = 12): Promise<MonthlySpending[]> {
-  const [totals, bills] = await Promise.all([cardMonthTotals(), billMonthTotals()]);
-  const byMonth = new Map<string, number>(bills);
+  const [totals, bills, first, open] = await Promise.all([
+    cardMonthTotals(),
+    billMonthTotals(),
+    getDb().then((db) => db.execute("SELECT MIN(date) AS d FROM transactions")),
+    cardsStillOpen(),
+  ]);
+  const cards = new Map<string, number>();
   for (const [key, value] of totals) {
     const month = key.split("|")[1];
-    byMonth.set(month, (byMonth.get(month) ?? 0) + value);
+    cards.set(month, (cards.get(month) ?? 0) + value);
   }
-  return [...byMonth.entries()]
-    .map(([month, total]) => ({ month, total }))
+  const firstDate = first.rows[0]?.d == null ? null : String(first.rows[0].d);
+  const months = new Set([...cards.keys(), ...bills.keys()]);
+  return [...months]
+    .map((month) => {
+      const c = cards.get(month) ?? 0;
+      const b = bills.get(month) ?? 0;
+      const partial =
+        open(month) ||
+        (firstDate != null &&
+          month <= firstDate.slice(0, 7) &&
+          (month < firstDate.slice(0, 7) || Number(firstDate.slice(8, 10)) > 7));
+      return { month, total: c + b, cards: c, bills: b, partial };
+    })
     .sort((a, b) => a.month.localeCompare(b.month))
     .slice(-limit);
+}
+
+/**
+ * Whether a month may still be missing card spending. Statements close
+ * mid-month, so the end of a month arrives on the next statement. A card in
+ * use by then is done with a month once a transaction dated after it is
+ * imported, or once it's ticked on the month-end checklist for that month or
+ * a later one (a tick says nothing more is coming).
+ */
+async function cardsStillOpen(): Promise<(month: string) => boolean> {
+  const db = await getDb();
+  const [cards, ticks] = await Promise.all([
+    db.execute("SELECT card_id, MIN(date) AS first, MAX(date) AS last FROM transactions GROUP BY card_id"),
+    db.execute("SELECT ref_id, MAX(month) AS month FROM checklist_marks WHERE kind = 'card' GROUP BY ref_id"),
+  ]);
+  const tickedThrough = new Map(ticks.rows.map((r) => [num(r.ref_id), String(r.month)]));
+  const spans = cards.rows.map((r) => ({
+    first: String(r.first).slice(0, 7),
+    last: String(r.last).slice(0, 7),
+    ticked: tickedThrough.get(num(r.card_id)) ?? "",
+  }));
+  return (month) => spans.some((c) => c.first <= month && c.last <= month && c.ticked < month);
+}
+
+/** Date of the newest imported card transaction (YYYY-MM-DD), or null. */
+export async function getLastTransactionDate(): Promise<string | null> {
+  const db = await getDb();
+  const rs = await db.execute("SELECT MAX(date) AS d FROM transactions");
+  return rs.rows[0]?.d == null ? null : String(rs.rows[0].d);
+}
+
+/**
+ * Where this month is heading: bills count whole (they land once a month),
+ * card spending is projected from the days its statements cover. Null until
+ * statements cover a week of the month, which is too little to project from.
+ */
+export function monthPace(m: MonthlySpending | undefined, lastTxDate: string | null, today: string): number | null {
+  if (!m || !lastTxDate || lastTxDate.slice(0, 7) !== today.slice(0, 7)) return null;
+  const covered = Number(lastTxDate.slice(8, 10));
+  if (covered < 7) return null;
+  const daysInMonth = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0).getDate();
+  return m.bills + (m.cards / covered) * daysInMonth;
 }
 
 /** Per-card spend for a specific month ('YYYY-MM'), from the merged totals. */
@@ -604,7 +708,7 @@ export type SpendDay = {
   credit: boolean;
   /** Charges (positive). */
   spent: number;
-  /** Refunds and statement credits (negative). */
+  /** Refunds and card credits, net of the issuer's reversals (usually negative). */
   returned: number;
 };
 
@@ -663,7 +767,9 @@ export async function getSpendingActivity(): Promise<{
     const amount = num(r.amount);
     const dk = `${date}|${cardId}|${categoryId}|${credit}`;
     const d = days.get(dk) ?? { date, card_id: cardId, category_id: categoryId, credit, spent: 0, returned: 0 };
-    if (amount > 0) d.spent += amount;
+    // A card credit and the issuer's reversal of it are one adjustment, so
+    // both net under "returned"; a reversal isn't a purchase.
+    if (amount > 0 && !credit) d.spent += amount;
     else d.returned += amount;
     days.set(dk, d);
     if (credit) continue;

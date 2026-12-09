@@ -10,6 +10,7 @@ import {
   merchantKey,
   merchantName,
 } from "./categories";
+import { detectCardCredits, planCardCredits } from "./cardCredits";
 import { getDb } from "./db";
 import { getTaxonomy } from "./taxonomy";
 
@@ -157,6 +158,17 @@ export type ResortReport = {
     top_merchants: { name: string; total: number; count: number }[];
   }[];
   subscriptions: { name: string; amount: number; count: number }[];
+  /** Every transaction that would move, so single changes can be left out. */
+  change_list: {
+    id: number;
+    date: string;
+    description: string;
+    amount: number;
+    merchant: string;
+    from: string;
+    to: string;
+    reason: ResortReason | "card credit";
+  }[];
 };
 
 async function loadTransactions(): Promise<Tx[]> {
@@ -182,8 +194,8 @@ async function loadTransactions(): Promise<Tx[]> {
 
 /**
  * Where every transaction belongs under the current labels and rules:
- * your hand-picked category › a taught merchant rule › the issuer's label ›
- * the keyword rules › what it already has › (first time only) its old label.
+ * your hand-picked category › a taught merchant rule › the keyword rules ›
+ * the issuer's label › what it already has › (first time only) its old label.
  * Then monthly repeat charges move to Subscriptions unless they already sit
  * in a Fixed category or you've ruled on that merchant. Card credits are
  * left alone (they're reimbursements, not spending).
@@ -220,14 +232,15 @@ export async function planResort(): Promise<{ changes: ResortChange[]; report: R
       target.set(t.id, { to: rule.category_id, reason: "rule" });
       continue;
     }
-    const byIssuer = fromSlug(issuerSlug(t.issuer_category));
-    if (byIssuer != null) {
-      target.set(t.id, { to: byIssuer, reason: "issuer" });
-      continue;
-    }
+    // Keywords before the issuer's label: see autoCategorySlug.
     const byKeyword = fromSlug(categorizeSlug(t.description));
     if (byKeyword != null) {
       target.set(t.id, { to: byKeyword, reason: "keyword" });
+      continue;
+    }
+    const byIssuer = fromSlug(issuerSlug(t.issuer_category));
+    if (byIssuer != null) {
+      target.set(t.id, { to: byIssuer, reason: "issuer" });
       continue;
     }
     if (t.category_id != null) {
@@ -250,6 +263,9 @@ export async function planResort(): Promise<{ changes: ResortChange[]; report: R
     }
   }
 
+  // Rows that become card credits leave the spending categories altogether.
+  const credits = await planCardCredits();
+  const creditIds = new Set(credits.map((c) => c.id));
   const changes: ResortChange[] = [];
   const buckets = new Map<
     number | null,
@@ -258,6 +274,7 @@ export async function planResort(): Promise<{ changes: ResortChange[]; report: R
   for (const t of txs) {
     const tg = target.get(t.id);
     if (!tg) continue;
+    if (creditIds.has(t.id)) continue;
     if (tg.to !== t.category_id) changes.push({ id: t.id, from: t.category_id, to: tg.to, reason: tg.reason });
     const b = buckets.get(tg.to) ?? { count: 0, total: 0, merchants: new Map() };
     b.count += 1;
@@ -292,7 +309,26 @@ export async function planResort(): Promise<{ changes: ResortChange[]; report: R
     subscriptions: subs
       .filter((s) => s.active)
       .map((s) => ({ name: s.name, amount: s.amount, count: s.count })),
+    change_list: [],
   };
+  const txById = new Map(txs.map((t) => [t.id, t]));
+  const label = (id: number | null) => (id != null ? (catById.get(id)?.name ?? UNCATEGORIZED) : UNCATEGORIZED);
+  const entry = (t: Tx, from: string, to: string, reason: ResortReason | "card credit") => ({
+    id: t.id,
+    date: t.date,
+    description: t.description,
+    amount: t.amount,
+    merchant: merchantName(merchantKey(t.description) || t.description.toLowerCase()),
+    from,
+    to,
+    reason,
+  });
+  for (const c of changes) report.change_list.push(entry(txById.get(c.id)!, label(c.from), label(c.to), c.reason));
+  for (const c of credits) {
+    const t = txById.get(c.id);
+    if (t && !t.is_card_credit) report.change_list.push(entry(t, label(t.category_id), "Card credits", "card credit"));
+  }
+  report.changes = report.change_list.length;
   return { changes, report };
 }
 
@@ -325,21 +361,37 @@ async function writeChanges(changes: ResortChange[]): Promise<void> {
   }
 }
 
-/** The full re-sort, after a backup. */
-export async function applyResort(): Promise<{ changed: number; backup: string | null }> {
-  const { changes } = await planResort();
-  const path = changes.length ? await backup("resort") : null;
+/**
+ * The full re-sort, after a backup. Transactions in `exclude` (unticked in
+ * the preview) keep what they have, and are marked as your choice so the
+ * next re-sort doesn't offer the same move again.
+ */
+export async function applyResort(
+  exclude: number[] = []
+): Promise<{ changed: number; kept: number; backup: string | null }> {
+  const path = await backup("resort");
+  const skip = new Set(exclude);
+  const creditIds = new Set((await planCardCredits()).map((c) => c.id));
+  // Card credits first: the plan leaves them out of the spending categories.
+  const credits = await detectCardCredits(skip);
+  const changes = (await planResort()).changes.filter((c) => !skip.has(c.id));
   await writeChanges(changes);
   const db = await getDb();
   await db.batch(
     [
+      ...[...skip].map((id) => ({
+        sql: creditIds.has(id)
+          ? "UPDATE transactions SET category_source = 'user', card_credit_source = 'user' WHERE id = ?"
+          : "UPDATE transactions SET category_source = 'user' WHERE id = ?",
+        args: [id],
+      })),
       "INSERT INTO settings (key, value) VALUES ('spending_resorted', datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       // The one-time "please re-sort" notice from the migration has done its job.
       "UPDATE dashboard_warnings SET dismissed_at = datetime('now') WHERE dismissed_at IS NULL AND text LIKE 'Spending now uses Fixed / Essentials / Travel / Lifestyle.%'",
     ],
     "write"
   );
-  return { changed: changes.length, backup: path };
+  return { changed: changes.length + credits, kept: skip.size, backup: path };
 }
 
 /**

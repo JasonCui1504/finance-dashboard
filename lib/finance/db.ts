@@ -393,6 +393,9 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
     ["transactions", "category_source", "TEXT NOT NULL DEFAULT 'auto'"],
     // The issuer's own label from the statement, kept for later re-sorts.
     ["transactions", "issuer_category", "TEXT"],
+    // 'user' once you mark or unmark a card credit by hand; detection then
+    // leaves that row alone (lib/finance/cardCredits.ts).
+    ["transactions", "card_credit_source", "TEXT NOT NULL DEFAULT 'auto'"],
     ["merchant_rules", "category_id", "INTEGER"],
     ["bills", "category_id", "INTEGER"],
   ];

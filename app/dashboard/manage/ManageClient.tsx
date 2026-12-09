@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "../components/format";
 import CategorySelect, { useTaxonomy } from "./CategorySelect";
+import { normalizeDescription } from "../../../lib/finance/categories";
 import { summarizeTax } from "../../../lib/finance/tax";
 import { CASH_TICKER } from "../../../lib/finance/prices";
 import StatementImport from "./StatementImport";
@@ -2450,10 +2451,28 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     touch();
   }
 
-  async function setTxCardCredit(id: number, isCardCredit: boolean) {
-    await api(`/api/finance/transactions/${id}`, {
+  async function setTxCardCredit(t: Transaction, isCardCredit: boolean) {
+    // The same credit's other rows on this card (the credit and the issuer's
+    // reversals of it) usually belong together, so offer to move them too.
+    const key = normalizeDescription(t.description);
+    const others = transactions.filter(
+      (o) =>
+        o.id !== t.id &&
+        o.card_id === t.card_id &&
+        o.is_card_credit !== isCardCredit &&
+        normalizeDescription(o.description) === key
+    );
+    const matching =
+      others.length > 0 &&
+      window.confirm(
+        `${others.length} other "${t.description}" row${others.length === 1 ? "" : "s"} on this card ` +
+          (isCardCredit
+            ? "look like the same card credit or its reversal. Mark them as card credits too?"
+            : "are marked as card credits. Change them back too?")
+      );
+    await api(`/api/finance/transactions/${t.id}`, {
       method: "PUT",
-      body: JSON.stringify({ is_card_credit: isCardCredit }),
+      body: JSON.stringify({ is_card_credit: isCardCredit, matching }),
     });
     reloadTx();
     touch();
@@ -2847,9 +2866,9 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                             <th className="p-2 font-normal">Category</th>
                             <th
                               className="p-2 font-normal"
-                              title="Card benefit credit or points redemption"
+                              title="Refund or card benefit credit (and charge or credit reversal)"
                             >
-                              Credit
+                              Type
                             </th>
                             <th className="p-2 font-normal"></th>
                           </tr>
@@ -2937,42 +2956,47 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                           />
                         </td>
                         <td className="p-2">
-                          {t.amount < 0 ? (
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="checkbox"
-                                aria-label="Card benefit credit or points redemption"
-                                title="Card benefit credit or points redemption"
-                                checked={t.is_card_credit}
-                                onChange={() =>
-                                  setTxCardCredit(t.id, !t.is_card_credit)
+                          <div className="flex items-center gap-2">
+                            {/* Asked outright: a merchant refund nets against
+                                its category; a card credit (or the issuer
+                                clawing one back) goes under Card credits. */}
+                            <select
+                              aria-label={`What ${t.description} is`}
+                              title={
+                                t.amount < 0
+                                  ? "Refund: money back from the merchant, nets against its category. Card credit: a card benefit or points redemption."
+                                  : "Charge: ordinary spending. Credit reversal: the issuer taking back a card credit."
+                              }
+                              value={t.is_card_credit ? "credit" : "plain"}
+                              onChange={(e) => setTxCardCredit(t, e.target.value === "credit")}
+                              className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
+                            >
+                              <option value="plain">{t.amount < 0 ? "Refund" : "Charge"}</option>
+                              <option value="credit">{t.amount < 0 ? "Card credit" : "Credit reversal"}</option>
+                            </select>
+                            {t.is_card_credit && (
+                              <select
+                                aria-label={`Benefit for ${t.description}`}
+                                value={t.benefit_id ?? ""}
+                                onChange={(e) =>
+                                  setTxBenefit(
+                                    t.id,
+                                    e.target.value === "" ? null : Number(e.target.value)
+                                  )
                                 }
-                              />
-                              {t.is_card_credit && (
-                                <select
-                                  value={t.benefit_id ?? ""}
-                                  onChange={(e) =>
-                                    setTxBenefit(
-                                      t.id,
-                                      e.target.value === "" ? null : Number(e.target.value)
-                                    )
-                                  }
-                                  className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
-                                >
-                                  <option value="">unassigned</option>
-                                  {benefits
-                                    .filter((b) => b.card_id === t.card_id)
-                                    .map((b) => (
-                                      <option key={b.id} value={b.id}>
-                                        {b.name}
-                                      </option>
-                                    ))}
-                                </select>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-xs text-faint">—</span>
-                          )}
+                                className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
+                              >
+                                <option value="">unassigned</option>
+                                {benefits
+                                  .filter((b) => b.card_id === t.card_id)
+                                  .map((b) => (
+                                    <option key={b.id} value={b.id}>
+                                      {b.name}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
+                          </div>
                         </td>
                         <td className="p-2">
                           <button onClick={() => removeTx(t.id)} className={delBtnCls}>
@@ -3168,7 +3192,122 @@ type ResortReport = {
     top_merchants: { name: string; total: number; count: number }[];
   }[];
   subscriptions: { name: string; amount: number; count: number }[];
+  change_list: {
+    id: number;
+    date: string;
+    description: string;
+    amount: number;
+    merchant: string;
+    from: string;
+    to: string;
+    reason: string;
+  }[];
 };
+
+/** Proposed moves of one merchant between the same two categories. */
+type ResortGroup = { key: string; merchant: string; from: string; to: string; rows: ResortReport["change_list"] };
+
+function groupResortChanges(list: ResortReport["change_list"]): ResortGroup[] {
+  const groups = new Map<string, ResortGroup>();
+  for (const c of list) {
+    const key = `${c.merchant}|${c.from}|${c.to}`;
+    const g = groups.get(key) ?? { key, merchant: c.merchant, from: c.from, to: c.to, rows: [] };
+    g.rows.push(c);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => b.rows.length - a.rows.length || a.merchant.localeCompare(b.merchant));
+}
+
+/**
+ * The re-sort's proposed moves, one line per merchant and move, each with a
+ * checkbox; open a line to leave single transactions out.
+ */
+function ResortChanges({
+  groups,
+  excluded,
+  setExcluded,
+}: {
+  groups: ResortGroup[];
+  excluded: Set<number>;
+  setExcluded: (next: Set<number>) => void;
+}) {
+  const set = (ids: number[], include: boolean) => {
+    const next = new Set(excluded);
+    for (const id of ids) {
+      if (include) next.delete(id);
+      else next.add(id);
+    }
+    setExcluded(next);
+  };
+  const all = groups.flatMap((g) => g.rows.map((r) => r.id));
+  return (
+    <div className="rounded border border-line text-sm">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line p-2 text-xs text-faint">
+        <span>
+          Changes · untick any to keep its current category (it won&apos;t be offered again; you
+          can still change it under Spending)
+        </span>
+        <span className="ml-auto flex gap-2">
+          <button type="button" onClick={() => set(all, true)} className="hover:text-subtle">
+            tick all
+          </button>
+          <button type="button" onClick={() => set(all, false)} className="hover:text-subtle">
+            untick all
+          </button>
+        </span>
+      </div>
+      <ul className="max-h-96 overflow-y-auto">
+        {groups.map((g) => {
+          const ids = g.rows.map((r) => r.id);
+          const on = ids.filter((id) => !excluded.has(id)).length;
+          const total = g.rows.reduce((sum, r) => sum + r.amount, 0);
+          return (
+            <li key={g.key} className="border-t border-line first:border-t-0">
+              <details>
+                <summary className="flex cursor-pointer list-none items-center gap-2 p-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Apply ${g.merchant}: ${g.from} to ${g.to}`}
+                    checked={on === ids.length}
+                    ref={(el) => {
+                      if (el) el.indeterminate = on > 0 && on < ids.length;
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => set(ids, on < ids.length)}
+                  />
+                  <span className={on === 0 ? "text-faint line-through" : "text-prose"}>{g.merchant}</span>
+                  <span className="text-xs text-faint">
+                    {g.from} → <span className="text-subtle">{g.to}</span>
+                  </span>
+                  <span className="ml-auto text-xs tabular-nums text-faint">
+                    {g.rows.length > 1 ? `${on === ids.length ? "" : `${on} of `}${g.rows.length} · ` : ""}
+                    {fmtUSD(total)}
+                  </span>
+                </summary>
+                <ul className="pb-1 pl-8 pr-2">
+                  {g.rows.map((r) => (
+                    <li key={r.id} className="flex items-center gap-2 py-0.5 text-xs">
+                      <input
+                        type="checkbox"
+                        aria-label={`Apply ${r.description} on ${r.date}`}
+                        checked={!excluded.has(r.id)}
+                        onChange={() => set([r.id], excluded.has(r.id))}
+                      />
+                      <span className="tabular-nums text-faint">{r.date}</span>
+                      <span className="truncate text-subtle">{r.description}</span>
+                      <span className="text-faint">({r.reason})</span>
+                      <span className="ml-auto tabular-nums text-subtle">{fmtUSD(r.amount)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 /**
  * Everything about how spending is labelled: rename / add / move / delete
@@ -3180,6 +3319,8 @@ function CategoriesTab({ note, touch }: TabProps) {
   const { items: rules, reload: reloadRules } = useList<MerchantRule>("/api/finance/merchant-rules");
   const { items: budgets, reload: reloadBudgets } = useList<Budget>("/api/finance/budgets");
   const [report, setReport] = useState<ResortReport | null>(null);
+  // Transactions unticked in the preview: they keep their current category.
+  const [excluded, setExcluded] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [newCat, setNewCat] = useState<Record<number, string>>({});
   const [newGroup, setNewGroup] = useState("");
@@ -3209,6 +3350,7 @@ function CategoriesTab({ note, touch }: TabProps) {
     setBusy(true);
     try {
       setReport(await api<ResortReport>("/api/finance/categories/resort"));
+      setExcluded(new Set());
     } catch (err) {
       note("err", err instanceof Error ? err.message : "Preview failed");
     } finally {
@@ -3218,13 +3360,28 @@ function CategoriesTab({ note, touch }: TabProps) {
 
   async function applyResort() {
     if (!report) return;
-    if (!confirm(`Re-sort ${report.changes} transactions? Your database is backed up first.`)) return;
+    const ticked = report.changes - excluded.size;
+    if (
+      !confirm(
+        `Re-sort ${ticked} transaction${ticked === 1 ? "" : "s"}?` +
+          (excluded.size ? ` The ${excluded.size} you unticked keep their category.` : "") +
+          " Your database is backed up first."
+      )
+    )
+      return;
     setBusy(true);
     try {
-      const r = await api<{ changed: number; backup: string | null }>("/api/finance/categories/resort", {
-        method: "POST",
-      });
-      note("ok", `Re-sorted ${r.changed} transactions.${r.backup ? ` Backup saved to ${r.backup}` : ""}`);
+      const r = await api<{ changed: number; kept: number; backup: string | null }>(
+        "/api/finance/categories/resort",
+        { method: "POST", body: JSON.stringify({ exclude: [...excluded] }) }
+      );
+      note(
+        "ok",
+        `Re-sorted ${r.changed} transactions${r.kept ? `, kept ${r.kept} as they were` : ""}.${
+          r.backup ? ` Backup saved to ${r.backup}` : ""
+        }`
+      );
+      setExcluded(new Set());
       setReport(null);
       refreshAll();
     } catch (err) {
@@ -3260,8 +3417,9 @@ function CategoriesTab({ note, touch }: TabProps) {
         <p className="text-xs text-faint">
           New statements are sorted as they&apos;re imported. This applies the current labels and
           rules to everything already imported: categories you picked by hand stay put, then
-          your merchant rules, the card issuer&apos;s label and the keyword rules decide, and
-          monthly repeat charges become Subscriptions. Preview first; nothing changes until you
+          your merchant rules, the keyword rules and the card issuer&apos;s label decide, card
+          benefit credits and their reversals move to Card credits, and monthly repeat charges
+          become Subscriptions. Preview first; nothing changes until you
           apply, and the database is backed up before it does.
         </p>
         <div className="flex gap-2">
@@ -3273,10 +3431,12 @@ function CategoriesTab({ note, touch }: TabProps) {
               <button
                 type="button"
                 onClick={applyResort}
-                disabled={busy || report.changes === 0}
+                disabled={busy || report.changes - excluded.size === 0}
                 className={btnCls}
               >
-                Apply ({report.changes} {report.changes === 1 ? "change" : "changes"})
+                Apply ({report.changes - excluded.size}
+                {excluded.size ? ` of ${report.changes}` : ""}{" "}
+                {report.changes === 1 ? "change" : "changes"})
               </button>
               <button type="button" onClick={() => setReport(null)} className={ghostBtnCls}>
                 Cancel
@@ -3284,8 +3444,18 @@ function CategoriesTab({ note, touch }: TabProps) {
             </>
           )}
         </div>
+        {report && report.change_list.length > 0 && (
+          <ResortChanges
+            groups={groupResortChanges(report.change_list)}
+            excluded={excluded}
+            setExcluded={setExcluded}
+          />
+        )}
         {report && (
           <div className="overflow-x-auto rounded border border-line">
+            <p className="border-b border-line p-2 text-xs text-faint">
+              Where everything lands with every change applied:
+            </p>
             <table className="w-full text-sm">
               <thead className="text-left text-xs text-faint">
                 <tr>

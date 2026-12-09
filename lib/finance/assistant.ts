@@ -72,7 +72,8 @@ export function clean(s: string | null | undefined, max = 80): string {
 
 /** Read-only snapshot of everything the dashboard shows, as compact text. */
 export async function buildFinanceContext(now = new Date()): Promise<string> {
-  const today = now.toISOString().slice(0, 10);
+  // The Mac's calendar date, as the dashboard uses (UTC runs a day ahead in US evenings).
+  const today = now.toLocaleDateString("en-CA");
   const thisMonth = today.slice(0, 7);
   const year = today.slice(0, 4);
 
@@ -243,7 +244,9 @@ export async function buildFinanceContext(now = new Date()): Promise<string> {
   // --- Spending ---
   if (monthly.length) {
     out.push("\n## Total spending per month (cards + bills; current month is partial)");
-    for (const m of monthly) out.push(`- ${m.month}: ${usd(m.total)}`);
+    for (const m of monthly) {
+      out.push(`- ${m.month}: ${usd(m.total)}${m.partial ? " (data starts partway through this month)" : ""}`);
+    }
   }
   // Groups first (Fixed / Essentials / Travel / Lifestyle), then the
   // categories inside them, as on the dashboard.

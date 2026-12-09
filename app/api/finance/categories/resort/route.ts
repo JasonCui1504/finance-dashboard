@@ -15,7 +15,12 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
-  const result = await applyResort();
+  // Optional body: { exclude: [transaction ids] } left unticked in the preview.
+  const body = await request.json().catch(() => ({}));
+  const exclude = Array.isArray(body?.exclude)
+    ? body.exclude.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+    : [];
+  const result = await applyResort(exclude);
   await recomputeSnapshot();
   return Response.json(result);
 }

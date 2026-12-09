@@ -19,6 +19,8 @@ import {
   getLatestPrices,
   getLatestSnapshot,
   getMonthlySpending,
+  getLastTransactionDate,
+  monthPace,
   getSettings,
   getSnapshotHistory,
   listAccounts,
@@ -128,11 +130,13 @@ export default async function DashboardPage() {
     redirect("/dashboard/login");
   }
 
-  const thisMonth = new Date().toISOString().slice(0, 7);
+  // The Mac's own calendar, not UTC: in US evenings UTC is already
+  // tomorrow, which moved "this month" early on the last day of a month.
+  const thisMonth = localDate().slice(0, 7);
   // The spending heatmap covers the last 26 weeks.
   const heatmapStart = new Date();
-  heatmapStart.setUTCDate(heatmapStart.getUTCDate() - 26 * 7);
-  const heatmapFrom = heatmapStart.toISOString().slice(0, 10);
+  heatmapStart.setDate(heatmapStart.getDate() - 26 * 7);
+  const heatmapFrom = localDate(heatmapStart);
 
   const [
     snapshot,
@@ -158,6 +162,7 @@ export default async function DashboardPage() {
     dailySpending,
     warnings,
     latestBrief,
+    lastTxDate,
   ] = await Promise.all([
     getLatestSnapshot(),
     getSnapshotHistory(),
@@ -182,6 +187,7 @@ export default async function DashboardPage() {
     getDailySpending(heatmapFrom),
     listDashboardWarnings(),
     getLatestBrief(),
+    getLastTransactionDate(),
   ]);
 
   // Net-worth categories the user has chosen to show. Everything net-worth
@@ -250,15 +256,16 @@ export default async function DashboardPage() {
     bankAccounts.length > 0 && (bankDaysSince == null || bankDaysSince > 7);
 
   const tax = summarizeTax(income);
-  const pay = summarizePaychecks(income, now.toISOString().slice(0, 10));
+  const pay = summarizePaychecks(income, localDate(now));
 
   // --- Emergency-fund runway + spending insights ---
   const cashOnHand = bankAccounts.reduce(
     (sum, a) => sum + (a.last_balance ?? 0),
     0
   );
-  // Average of complete prior months (exclude the current, partial month).
-  const priorMonths = monthlySpending.filter((m) => m.month !== thisMonth);
+  // Average of complete prior months: not the current one, and not a first
+  // month the data only starts partway through.
+  const priorMonths = monthlySpending.filter((m) => m.month < thisMonth && !m.partial);
   const avgMonthlySpend =
     priorMonths.length > 0
       ? priorMonths.reduce((sum, m) => sum + m.total, 0) / priorMonths.length
@@ -268,8 +275,18 @@ export default async function DashboardPage() {
     priorMonths.length > 0
       ? priorMonths.reduce((a, b) => (b.total > a.total ? b : a))
       : null;
+  // Month-to-date against a whole month's average reads as far under budget
+  // early on (and rent lands on the 1st), so compare where the month is
+  // heading instead, once statements cover a week of it.
+  const thisMonthPace = monthPace(
+    monthlySpending.find((m) => m.month === thisMonth),
+    lastTxDate,
+    localDate(now)
+  );
   const thisVsAvgPct =
-    avgMonthlySpend > 0 ? ((thisMonthSpend - avgMonthlySpend) / avgMonthlySpend) * 100 : null;
+    avgMonthlySpend > 0 && thisMonthPace != null
+      ? ((thisMonthPace - avgMonthlySpend) / avgMonthlySpend) * 100
+      : null;
 
   // Take-home from recurring income (or, failing that, the average complete
   // month of logged paychecks) against the average of complete spending
@@ -376,7 +393,7 @@ export default async function DashboardPage() {
   const cashFlowShown = firstActive === -1 ? [] : cashFlow.slice(firstActive);
 
   // --- Accessible vs. locked: what could be spent, and when ---
-  const today = now.toISOString().slice(0, 10);
+  const today = localDate(now);
   const showCds = !hidden.has("cds");
   const maturedCds = showCds ? cds.filter((cd) => cd.maturity_date <= today) : [];
   const lockedCds = showCds ? cds.filter((cd) => cd.maturity_date > today) : [];
@@ -729,20 +746,39 @@ export default async function DashboardPage() {
             <ul className="flex flex-col justify-center gap-2.5 text-sm">
               {avgMonthlySpend > 0 && (
                 <li className="flex items-baseline gap-2">
-                  <span className="text-subtle">Average monthly spend</span>
+                  <span className="text-subtle">
+                    Average monthly spend
+                    {priorMonths.length > 0 && (
+                    <span className="ml-1.5 text-xs text-faint">
+                      {priorMonths.length === 1
+                        ? monthName(priorMonths[0].month).split(" ")[0]
+                        : `${monthName(priorMonths[0].month).split(" ")[0].slice(0, 3)}–${monthName(priorMonths[priorMonths.length - 1].month).split(" ")[0].slice(0, 3)}`}
+                    </span>
+                    )}
+                  </span>
                   <span className="ml-auto text-prose tabular-nums">
                     {fmtUSD(avgMonthlySpend)}
                   </span>
                 </li>
               )}
-              {thisVsAvgPct != null && (
+              {avgMonthlySpend > 0 && (
                 <li className="flex items-baseline gap-2">
-                  <span className="text-subtle">This month vs. average</span>
-                  <span
-                    className="ml-auto tabular-nums"
-                    style={{ color: thisVsAvgPct <= 0 ? DELTA_UP : DELTA_DOWN }}
-                  >
-                    {fmtPct(thisVsAvgPct, 0)} ({fmtUSD(thisMonthSpend)})
+                  <span className="text-subtle">This month so far</span>
+                  <span className="ml-auto tabular-nums text-subtle">
+                    {fmtUSD(thisMonthSpend)}
+                    {thisVsAvgPct != null ? (
+                      <span
+                        className="ml-1.5"
+                        style={{ color: thisVsAvgPct <= 0 ? DELTA_UP : DELTA_DOWN }}
+                        title={`On pace for ${fmtUSD(thisMonthPace!)} (bills + card spending through ${fmtDate(lastTxDate!)}, projected)`}
+                      >
+                        · pace {fmtPct(thisVsAvgPct, 0)} vs avg
+                      </span>
+                    ) : (
+                      <span className="ml-1.5 text-faint">
+                        · {lastTxDate && lastTxDate.slice(0, 7) === thisMonth ? "under a week of" : "no"} card statements yet
+                      </span>
+                    )}
                   </span>
                 </li>
               )}

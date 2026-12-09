@@ -1,11 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  categorizeSlug,
-  issuerSlug,
-  matchMerchantRule,
-} from "../../../lib/finance/categories";
+import { autoCategorySlug, matchMerchantRule } from "../../../lib/finance/categories";
 import CategorySelect, { useTaxonomy } from "./CategorySelect";
 import { fmtUSD } from "../components/format";
 
@@ -250,10 +246,11 @@ export default function StatementImport({
           // A row typed as a refund is always a credit, whatever its raw sign.
           if (isRefund && amount > 0) amount = -amount;
 
-          // A rule you taught by recategorizing beats both the issuer's own
-          // label and the built-in keywords — it is an explicit choice.
+          // A rule you taught by recategorizing beats both the built-in
+          // keywords and the issuer's own label — it is an explicit choice.
+          // Same order as the re-sort, so a re-sort agrees with the import.
           const learned = matchMerchantRule(r.description, rules);
-          const slug = issuerSlug(r.issuerCat) ?? categorizeSlug(r.description);
+          const slug = autoCategorySlug(r.description, r.issuerCat);
           const category_id = learned
             ? learned.category_id
             : slug

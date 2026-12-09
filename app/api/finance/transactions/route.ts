@@ -3,6 +3,7 @@ import { badRequest, requireSession } from "../../../../lib/finance/api";
 import { getDb } from "../../../../lib/finance/db";
 import { merchantKey } from "../../../../lib/finance/categories";
 import { listTransactions } from "../../../../lib/finance/queries";
+import { detectCardCredits } from "../../../../lib/finance/cardCredits";
 import { applySubscriptionPass } from "../../../../lib/finance/resort";
 import { getTaxonomy } from "../../../../lib/finance/taxonomy";
 
@@ -90,8 +91,11 @@ export async function POST(request: NextRequest) {
   const imported = stmts.length - taught.size;
   await db.batch(stmts, "write");
   // A merchant's third monthly charge makes it a subscription, past charges included.
+  // Benefit credits (and the issuer's reversals of them) go under Card
+  // credits before the subscription pass, which skips them.
+  const credits = await detectCardCredits();
   const subscriptions = await applySubscriptionPass();
-  return Response.json({ ok: true, imported, subscriptions }, { status: 201 });
+  return Response.json({ ok: true, imported, subscriptions, credits }, { status: 201 });
 }
 
 // Bulk hide/unhide. Hiding only collapses a row out of the Manage list —

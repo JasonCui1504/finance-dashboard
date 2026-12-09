@@ -33,9 +33,13 @@ const QUERIES: Record<string, { sql: string; filename: string }> = {
     filename: "income.csv",
   },
   transactions: {
-    sql: `SELECT t.date, c.name AS card, t.description, t.amount, t.category
+    // The category as the dashboard reports it, not the old text column.
+    sql: `SELECT t.date, c.name AS card, t.description, t.amount,
+                 CASE WHEN t.is_card_credit = 1 THEN 'Card credits'
+                      ELSE COALESCE(sc.name, 'Uncategorized') END AS category
           FROM transactions t
           LEFT JOIN credit_cards c ON c.id = t.card_id
+          LEFT JOIN spending_categories sc ON sc.id = t.category_id
           ORDER BY t.date DESC`,
     filename: "transactions.csv",
   },
