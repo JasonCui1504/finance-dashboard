@@ -7,6 +7,11 @@ export type BreakdownCategory = {
   key: string;
   name: string;
   total: number;
+  /**
+   * This window measured the way `prev` is (monthly bills spread by day), so
+   * the % change compares like with like; can differ from `total`.
+   */
+  cmpTotal: number;
   /** Same category in the comparison window; null when not comparable. */
   prev: number | null;
   /** Budget scaled to the window, if one is set. */
@@ -17,6 +22,8 @@ export type BreakdownCategory = {
 export type BreakdownGroup = BreakdownCategory & {
   color: string;
   categories: BreakdownCategory[];
+  /** A short line under the group, e.g. how much came from bills vs cards. */
+  note?: string;
 };
 
 const OVER = "#e66767";
@@ -67,13 +74,16 @@ function Amount({ total, budget }: { total: number; budget: number | null }) {
 
 /**
  * Spending by group (Fixed, Essentials, …): click a group for its
- * categories, a category for where the money went.
+ * categories, a category for where the money went. Ends with the net total,
+ * which the groups add up to.
  */
 export default function GroupBreakdown({
   groups,
+  net,
   trendLabel,
 }: {
   groups: BreakdownGroup[];
+  net: number;
   trendLabel: string;
 }) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
@@ -90,29 +100,41 @@ export default function GroupBreakdown({
         const open = openGroup === g.key;
         const cats = g.categories.filter((c) => Math.abs(c.total) >= 0.005);
         const catMax = Math.max(...cats.map((c) => c.total), 1);
+        // A line with nothing inside it (card credits) isn't a button.
+        const expandable = cats.length > 0;
+        const head = (
+          <>
+            <span className="flex w-full items-baseline gap-2 text-sm">
+              <span className="h-2.5 w-2.5 shrink-0 self-center rounded-full" style={{ background: g.color }} aria-hidden />
+              <span className="text-prose">{g.name}</span>
+              <Trend total={g.cmpTotal} prev={g.prev} label={trendLabel} />
+              <span className="ml-auto" />
+              <Amount total={g.total} budget={g.budget} />
+              <span className="w-3 text-xs text-faint" aria-hidden>
+                {expandable ? (open ? "▾" : "▸") : ""}
+              </span>
+            </span>
+            {g.note && <span className="-mt-1 pl-[18px] text-xs tabular-nums text-faint">{g.note}</span>}
+            <Bar total={g.total} budget={g.budget} max={max} color={g.color} />
+          </>
+        );
         return (
           <li key={g.key} className="rounded-md">
-            <button
-              type="button"
-              aria-expanded={open}
-              onClick={() => {
-                setOpenGroup(open ? null : g.key);
-                setOpenCat(null);
-              }}
-              className="flex w-full flex-col gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-lift/40"
-            >
-              <span className="flex w-full items-baseline gap-2 text-sm">
-                <span className="h-2.5 w-2.5 shrink-0 self-center rounded-full" style={{ background: g.color }} aria-hidden />
-                <span className="text-prose">{g.name}</span>
-                <Trend total={g.total} prev={g.prev} label={trendLabel} />
-                <span className="ml-auto" />
-                <Amount total={g.total} budget={g.budget} />
-                <span className="w-3 text-xs text-faint" aria-hidden>
-                  {open ? "▾" : "▸"}
-                </span>
-              </span>
-              <Bar total={g.total} budget={g.budget} max={max} color={g.color} />
-            </button>
+            {expandable ? (
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => {
+                  setOpenGroup(open ? null : g.key);
+                  setOpenCat(null);
+                }}
+                className="flex w-full flex-col gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-lift/40"
+              >
+                {head}
+              </button>
+            ) : (
+              <div className="flex w-full flex-col gap-1.5 px-2 py-2">{head}</div>
+            )}
             {open && (
               <ul className="mb-2 ml-[18px] flex flex-col gap-0.5 border-l border-line pl-3">
                 {cats.map((c) => {
@@ -127,7 +149,7 @@ export default function GroupBreakdown({
                       >
                         <span className="flex w-full items-baseline gap-2 text-sm">
                           <span className="text-subtle">{c.name}</span>
-                          <Trend total={c.total} prev={c.prev} label={trendLabel} />
+                          <Trend total={c.cmpTotal} prev={c.prev} label={trendLabel} />
                           <span className="ml-auto" />
                           <Amount total={c.total} budget={c.budget} />
                           <span className="w-3 text-xs text-faint" aria-hidden>
@@ -154,6 +176,11 @@ export default function GroupBreakdown({
           </li>
         );
       })}
+      <li className="mt-1 flex items-baseline gap-2 border-t border-line px-2 pt-3 text-sm">
+        <span className="text-subtle">Net</span>
+        <span className="ml-auto tabular-nums text-prose">{fmtUSD(net)}</span>
+        <span className="w-3" aria-hidden />
+      </li>
     </ul>
   );
 }
