@@ -1,6 +1,8 @@
 import type { Row } from "@libsql/client";
+import { benefitWindow, monthlyLedger, type BenefitMonth, type BenefitResets } from "./benefitWindow";
 import { UNCATEGORIZED, merchantKey, merchantName } from "./categories";
 import { getDb } from "./db";
+import { getLumpyThreshold, lumpySql } from "./lumpy";
 import { monthlyFactor } from "./tax";
 
 export type AccountType = "brokerage" | "bank" | "cd" | "retirement";
@@ -70,6 +72,12 @@ export type CreditCard = {
   id: number;
   name: string;
   issuer: string;
+  /** Day of the month (1-31) the statement closes; null if not set. */
+  statement_day: number | null;
+  /** Day of the month (1-31) the payment is due; null if not set. */
+  due_day: number | null;
+  /** Card anniversary as MM-DD, when anniversary-year credits reset. */
+  anniversary: string | null;
 };
 
 export type CardPayment = {
@@ -110,6 +118,8 @@ export type Transaction = {
   benefit_id: number | null;
   /** Collapsed out of the Manage list. Deliberately ignored by every total. */
   hidden: boolean;
+  /** Lumpy spending (trips, annual fees, one-offs) rather than everyday. */
+  lumpy: boolean;
 };
 
 export type CategorySpend = { category: string; total: number };
@@ -302,7 +312,43 @@ export async function listCreditCards(): Promise<CreditCard[]> {
     id: num(r.id),
     name: String(r.name),
     issuer: String(r.issuer ?? ""),
+    statement_day: r.statement_day == null ? null : num(r.statement_day),
+    due_day: r.due_day == null ? null : num(r.due_day),
+    anniversary: r.anniversary == null ? null : String(r.anniversary),
   }));
+}
+
+/** 1 → "1st", 22 → "22nd", 13 → "13th". */
+export function ordinal(n: number): string {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+}
+
+/** A statement day from a request body: 1-31, null to clear, undefined if absent or invalid. */
+export function parseStatementDay(v: unknown): number | null | undefined {
+  if (v === null || v === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 31 ? n : undefined;
+}
+
+/**
+ * The statement closing dates around `today` (YYYY-MM-DD) for a card that
+ * closes on `day` of each month: the last one on or before today and the next
+ * one after it. A day past a short month's end closes on its last day.
+ */
+export function statementCloses(day: number, today: string): { last: string; next: string } {
+  const y = Number(today.slice(0, 4));
+  const m = Number(today.slice(5, 7)); // 1-12
+  const closeIn = (year: number, month: number) => {
+    const d = new Date(Date.UTC(year, month - 1, 1));
+    const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(day, last));
+    return d.toISOString().slice(0, 10);
+  };
+  const thisMonth = closeIn(y, m);
+  return thisMonth <= today
+    ? { last: thisMonth, next: closeIn(y, m + 1) }
+    : { last: closeIn(y, m - 1), next: thisMonth };
 }
 
 export async function listCardPayments(): Promise<CardPayment[]> {
@@ -321,9 +367,9 @@ export async function listCardPayments(): Promise<CardPayment[]> {
 
 /** Newest first: the newest `limit`, or every transaction when `limit` is null. */
 export async function listTransactions(limit: number | null = 500): Promise<Transaction[]> {
-  const db = await getDb();
+  const [db, threshold] = await Promise.all([getDb(), getLumpyThreshold()]);
   const rs = await db.execute({
-    sql: `SELECT t.*, c.name AS category_name FROM transactions t
+    sql: `SELECT t.*, c.name AS category_name, ${lumpySql(threshold)} AS is_lumpy FROM transactions t
           LEFT JOIN spending_categories c ON c.id = t.category_id
           ORDER BY t.date DESC, t.id DESC LIMIT ?`,
     args: [limit ?? -1],
@@ -340,6 +386,7 @@ export async function listTransactions(limit: number | null = 500): Promise<Tran
     is_card_credit: num(r.is_card_credit) === 1,
     benefit_id: r.benefit_id == null ? null : num(r.benefit_id),
     hidden: num(r.hidden) === 1,
+    lumpy: num(r.is_lumpy ?? 0) === 1,
   }));
 }
 
@@ -369,6 +416,8 @@ export type CardBenefit = {
   name: string;
   amount: number;
   period: "annual" | "monthly";
+  /** When an annual credit resets: Jan 1, or the card's anniversary. */
+  resets: BenefitResets;
   sort_order: number | null;
 };
 
@@ -383,6 +432,7 @@ export async function listCardBenefits(): Promise<CardBenefit[]> {
     name: String(r.name),
     amount: num(r.amount),
     period: String(r.period) === "monthly" ? "monthly" : "annual",
+    resets: String(r.resets) === "anniversary" ? "anniversary" : "calendar",
     sort_order: r.sort_order == null ? null : num(r.sort_order),
   }));
 }
@@ -391,31 +441,76 @@ export type BenefitProgress = {
   benefit_id: number;
   used: number;
   months_used: number;
+  /** The benefit year counted: first day, and the next reset (exclusive). */
+  window_start: string;
+  window_end: string;
+  /** Resets on the card's anniversary rather than Jan 1. */
+  by_anniversary: boolean;
+  /**
+   * What could have been redeemed so far: an annual credit's amount, or a
+   * monthly one's allowance for each month counted through this one.
+   */
+  available: number;
+  /** Monthly credits only: Jan to Dec of this year, month by month. */
+  months: BenefitMonth[] | null;
+  /** Monthly credits only: months counted in `available`. */
+  months_counted: number;
 };
 
-/** How much of each benefit has been redeemed in the given year. */
-export async function getBenefitProgress(
-  year: string
-): Promise<BenefitProgress[]> {
+/**
+ * How much of each benefit has been redeemed in its benefit year containing
+ * `asOf` (YYYY-MM-DD): the calendar year, or the card-anniversary year for a
+ * credit that resets then.
+ */
+export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[]> {
   const db = await getDb();
-  const rs = await db.execute({
+  const [benefits, cards, credits, months] = await Promise.all([
+    listCardBenefits(),
+    listCreditCards(),
+    db.execute(
+      `SELECT benefit_id, date, amount FROM transactions
+       WHERE is_card_credit = 1 AND benefit_id IS NOT NULL`
+    ),
+    // The months each card has imported transactions: a monthly credit can't
+    // be called missed for a month whose statement isn't in.
+    db.execute("SELECT DISTINCT card_id, substr(date, 1, 7) AS month FROM transactions"),
+  ]);
+  const anniversary = new Map(cards.map((c) => [c.id, c.anniversary]));
+  const imported = new Map<number, Set<string>>();
+  for (const r of months.rows) {
+    const set = imported.get(num(r.card_id)) ?? new Set<string>();
+    set.add(String(r.month));
+    imported.set(num(r.card_id), set);
+  }
+  const rows = new Map<number, { date: string; amount: number }[]>();
+  for (const r of credits.rows) {
+    const id = num(r.benefit_id);
+    const list = rows.get(id) ?? [];
+    list.push({ date: String(r.date), amount: num(r.amount) });
+    rows.set(id, list);
+  }
+  return benefits.map((b) => {
+    const w = benefitWindow(b, anniversary.get(b.card_id) ?? null, asOf);
+    const inWindow = (rows.get(b.id) ?? []).filter((t) => t.date >= w.start && t.date < w.end);
     // Net: a reversal (the issuer clawing a credit back) cancels the credit
     // rather than counting as more of the benefit used.
-    sql: `SELECT benefit_id,
-                 MAX(0, -SUM(amount)) AS used,
-                 COUNT(DISTINCT CASE WHEN amount < 0 THEN substr(date, 1, 7) END) AS months_used
-          FROM transactions
-          WHERE is_card_credit = 1
-            AND benefit_id IS NOT NULL
-            AND substr(date, 1, 4) = ?
-          GROUP BY benefit_id`,
-    args: [year],
+    const net = inWindow.reduce((s, t) => s + t.amount, 0);
+    const ledger =
+      b.period === "monthly"
+        ? monthlyLedger(b.amount, rows.get(b.id) ?? [], asOf, imported.get(b.card_id) ?? null)
+        : null;
+    return {
+      benefit_id: b.id,
+      used: Math.max(0, -net),
+      available: ledger ? ledger.available : b.amount,
+      months: ledger ? ledger.months : null,
+      months_counted: ledger ? ledger.counted : 0,
+      months_used: new Set(inWindow.filter((t) => t.amount < 0).map((t) => t.date.slice(0, 7))).size,
+      window_start: w.start,
+      window_end: w.end,
+      by_anniversary: w.byAnniversary,
+    };
   });
-  return rs.rows.map((r) => ({
-    benefit_id: num(r.benefit_id),
-    used: num(r.used),
-    months_used: num(r.months_used),
-  }));
 }
 
 /** Credits marked but not attributed to any benefit — surfaced as a nudge. */
@@ -469,6 +564,8 @@ export type Bill = {
   start_month: string;
   /** Spending category (a Fixed one by default). */
   category_id: number | null;
+  /** Day of the month it's due; null if not set. */
+  due_day: number | null;
 };
 
 /** What one bill actually came to in one month. */
@@ -555,6 +652,7 @@ export async function listBills(): Promise<Bill[]> {
     amount: num(r.amount),
     start_month: String(r.start_month),
     category_id: r.category_id == null ? null : num(r.category_id),
+    due_day: r.due_day == null ? null : num(r.due_day),
   }));
 }
 
@@ -894,4 +992,95 @@ export async function listBudgets(): Promise<Budget[]> {
 export function monthlyEquivalent(income: IncomeStream): number | null {
   const f = monthlyFactor(income.frequency);
   return f == null ? null : income.amount * f;
+}
+
+export type SpendKind = "everyday" | "lumpy";
+
+/** One month split into everyday and lumpy spending. */
+export type KindMonth = {
+  month: string;
+  everyday: number;
+  lumpy: number;
+  /** Missing spending (see MonthlySpending.partial), so averages skip it. */
+  partial: boolean;
+};
+
+/**
+ * Spending split by kind: lumpy is every transaction at or over the lumpy
+ * threshold or marked lumpy in Manage (lib/finance/lumpy.ts; refunds that big
+ * net against it); everyday is the rest,
+ * bills and manual card totals included. The two add up to the month totals
+ * in getMonthlySpending, so the split never changes the overall figures.
+ */
+export async function getSpendingByKind(): Promise<{
+  months: KindMonth[];
+  /** Per month, kind and spending group. */
+  groups: { month: string; kind: SpendKind; label: string; total: number }[];
+  /** Lumpy charges, largest first, leaving out any later refunded in full. */
+  lumpyItems: { date: string; description: string; amount: number; label: string }[];
+}> {
+  const [db, threshold] = await Promise.all([getDb(), getLumpyThreshold()]);
+  const lumpy = lumpySql(threshold);
+  const [months, tx, items, billLabels] = await Promise.all([
+    getMonthlySpending(null),
+    db.execute(
+      `SELECT substr(t.date, 1, 7) AS month, ${lumpy} AS lumpy, ${labelSql("group")} AS label, SUM(t.amount) AS total
+       FROM transactions t ${LABEL_JOIN}
+       GROUP BY month, lumpy, label`
+    ),
+    db.execute(
+      `SELECT t.date, t.description, t.amount, ${labelSql("group")} AS label
+       FROM transactions t ${LABEL_JOIN}
+       WHERE ${lumpy} = 1 ORDER BY t.amount DESC, t.date`
+    ),
+    billMonthLabels("group"),
+  ]);
+  const groups: { month: string; kind: SpendKind; label: string; total: number }[] = [];
+  const lumpyByMonth = new Map<string, number>();
+  for (const r of tx.rows) {
+    const kind: SpendKind = num(r.lumpy) === 1 ? "lumpy" : "everyday";
+    const month = String(r.month);
+    groups.push({ month, kind, label: String(r.label), total: num(r.total) });
+    if (kind === "lumpy") lumpyByMonth.set(month, (lumpyByMonth.get(month) ?? 0) + num(r.total));
+  }
+  for (const b of billLabels) groups.push({ month: b.month, kind: "everyday", label: b.label, total: b.total });
+  return {
+    months: months.map((m) => {
+      const lumpy = lumpyByMonth.get(m.month) ?? 0;
+      return { month: m.month, everyday: m.total - lumpy, lumpy, partial: m.partial };
+    }),
+    groups,
+    lumpyItems: unrefunded(
+      items.rows.map((r) => ({
+        date: String(r.date),
+        description: String(r.description),
+        amount: num(r.amount),
+        label: String(r.label),
+      }))
+    ),
+  };
+}
+
+/**
+ * Charges that weren't cancelled out: a charge and a credit of the same
+ * amount within 60 days (a rebooked hotel, a card credit) pair off.
+ */
+function unrefunded<T extends { date: string; amount: number }>(rows: T[]): T[] {
+  const day = (d: string) => Date.parse(d + "T00:00:00Z") / 86_400_000;
+  const used = new Set<number>();
+  rows.forEach((credit, i) => {
+    if (credit.amount >= 0) return;
+    const match = rows.findIndex(
+      (charge, j) =>
+        !used.has(j) &&
+        charge.amount > 0 &&
+        Math.abs(charge.amount + credit.amount) < 0.005 &&
+        Math.abs(day(charge.date) - day(credit.date)) <= 60
+    );
+    if (match >= 0) {
+      used.add(match);
+      used.add(i);
+    }
+  });
+  return rows.filter((r, i) => r.amount > 0 && !used.has(i));
 }

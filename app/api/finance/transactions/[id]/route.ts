@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../../lib/finance/api";
 import { getDb } from "../../../../../lib/finance/db";
-import { merchantKey } from "../../../../../lib/finance/categories";
+import { OCCASION_SLUGS, merchantKey } from "../../../../../lib/finance/categories";
 import { creditKey, matchBenefit } from "../../../../../lib/finance/cardCredits";
 import { categoryLabel, resolveCategoryId } from "../../../../../lib/finance/taxonomy";
 
@@ -16,6 +16,12 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
 
   const b = await request.json();
   const db = await getDb();
+
+  if (typeof b.lumpy === "boolean") {
+    // Marked by hand, so the lumpy threshold no longer decides this row.
+    await db.execute({ sql: "UPDATE transactions SET lumpy = ?, lumpy_set = 1 WHERE id = ?", args: [b.lumpy ? 1 : 0, id] });
+    return Response.json({ ok: true });
+  }
 
   if (typeof b.is_card_credit === "boolean") {
     const rs = await db.execute({
@@ -91,7 +97,13 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   });
 
   // Recategorizing by hand teaches a rule, so the next import of the same
-  // merchant lands correctly without being corrected again.
+  // merchant lands correctly without being corrected again. Not for trip
+  // food and the like: those say when, not who.
+  if (categoryId != null) {
+    const cat = await db.execute({ sql: "SELECT slug FROM spending_categories WHERE id = ?", args: [categoryId] });
+    const slug = cat.rows[0]?.slug;
+    if (slug != null && OCCASION_SLUGS.has(String(slug))) return Response.json({ ok: true, learned: null });
+  }
   const row = await db.execute({
     sql: "SELECT description FROM transactions WHERE id = ?",
     args: [id],

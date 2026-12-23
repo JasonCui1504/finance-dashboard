@@ -19,11 +19,16 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   if (!name) return badRequest("Name is required");
   if (!Number.isFinite(amount) || amount <= 0) return badRequest("Amount must be positive");
   if (!PERIODS.has(period)) return badRequest("Period must be annual or monthly");
+  // Absent leaves it as is.
+  const resets = b.resets == null ? null : String(b.resets);
+  if (resets != null && resets !== "calendar" && resets !== "anniversary") {
+    return badRequest("resets must be calendar or anniversary");
+  }
 
   const db = await getDb();
   await db.execute({
-    sql: "UPDATE card_benefits SET name = ?, amount = ?, period = ? WHERE id = ?",
-    args: [name, amount, period, id],
+    sql: "UPDATE card_benefits SET name = ?, amount = ?, period = ?, resets = COALESCE(?, resets) WHERE id = ?",
+    args: [name, amount, period, resets, id],
   });
   return Response.json({ ok: true });
 }

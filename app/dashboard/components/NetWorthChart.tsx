@@ -2,8 +2,19 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fmtUSD } from "./format";
+import {
+  Assumptions,
+  GoalPanel,
+  effective,
+  valueAfter,
+  type Goal,
+  type Overrides,
+  type Projection,
+} from "./NetWorthPanels";
 
 type Point = { date: string; value: number };
+
+type Mode = "actual" | "smoothed";
 
 const RANGES = [
   { key: "30", label: "30D", days: 30 },
@@ -16,6 +27,8 @@ const W = 800;
 const H = 260;
 const PAD = { top: 16, right: 16, bottom: 28, left: 64 };
 const LINE = "#3987e5";
+const PROJ = "#8aa498";
+const GOAL = "#c98500";
 const N = 121; // fixed sample count so ranges of different lengths can morph
 const MORPH_MS = 350;
 
@@ -53,21 +66,58 @@ function resample(points: Point[], n: number): number[] {
   return out;
 }
 
+const addDays = (iso: string, n: number) =>
+  new Date(Date.parse(iso + "T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+const fmtDay = (iso: string, year = true) =>
+  new Date(iso + "T00:00:00").toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(year ? { year: "numeric" } : {}),
+  });
+
 export default function NetWorthChart({
   data,
+  smoothed,
+  projection,
+  goal: savedGoal = null,
+  cash = null,
   label = "Net worth",
 }: {
   data: Point[];
+  /** Same dates as `data`, smoothed (lib/finance/smoothed.ts). */
+  smoothed?: Point[];
+  projection?: Projection | null;
+  goal?: Goal | null;
+  /** Bank cash today, for an emergency-fund goal. */
+  cash?: number | null;
   label?: string;
 }) {
+  const [overrides, setOverrides] = useState<Overrides>({});
+  const [goal, setGoal] = useState<Goal | null>(savedGoal);
+  const eff = projection ? effective(projection, overrides) : null;
   const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("90");
+  const [mode, setMode] = useState<Mode>("actual");
   const [hover, setHover] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const canSmooth = Boolean(smoothed && smoothed.length === data.length && data.length > 1);
+  const smooth = mode === "smoothed" && canSmooth;
 
   const points = useMemo(() => {
+    const series = smooth ? smoothed! : data;
     const days = RANGES.find((r) => r.key === range)!.days;
-    return days === Infinity ? data : data.slice(-days);
-  }, [data, range]);
+    return days === Infinity ? series : series.slice(-days);
+  }, [data, smoothed, smooth, range]);
+  const actualByDate = useMemo(() => new Map(data.map((p) => [p.date, p.value])), [data]);
+
+  // Days of on-budget projection: a third of the visible span, 2 weeks to 6 months.
+  const ahead =
+    smooth && projection && points.length > 1
+      ? Math.max(14, Math.min(183, Math.round((points.length - 1) / 3)))
+      : 0;
+  const projAt = (days: number) => (eff ? valueAfter(points[points.length - 1].value, eff, days) : 0);
+  const projEnd = ahead && eff ? projAt(ahead) : null;
+  // The goal line shows when it's near enough not to flatten the chart.
+  const goalValue = goal?.type === "networth" ? goal.amount : null;
 
   const target = useMemo(() => resample(points, N), [points]);
 
@@ -107,26 +157,44 @@ export default function NetWorthChart({
 
   const geom = useMemo(() => {
     if (samples.length < 2) return null;
-    const min = Math.min(...samples);
-    const max = Math.max(...samples);
+    const all = projEnd != null ? [...samples, projEnd] : samples;
+    const dataMin = Math.min(...all);
+    const dataMax = Math.max(...all);
+    const near = goalValue != null && goalValue <= dataMax + (dataMax - dataMin) * 1.5 && goalValue >= dataMin - (dataMax - dataMin) * 1.5;
+    const min = near ? Math.min(dataMin, goalValue!) : dataMin;
+    const max = near ? Math.max(dataMax, goalValue!) : dataMax;
     const spread = max - min || max * 0.02 || 1;
     const lo = min - spread * 0.08;
     const hi = max + spread * 0.08;
     const plotW = W - PAD.left - PAD.right;
+    // The history takes the left part of the plot when a projection follows it.
+    const histFrac = ahead ? (points.length - 1) / (points.length - 1 + ahead) : 1;
     const x = (frac: number) => PAD.left + frac * plotW;
+    const xh = (frac: number) => x(frac * histFrac);
     const y = (v: number) =>
       PAD.top + (1 - (v - lo) / (hi - lo)) * (H - PAD.top - PAD.bottom);
     const path = samples
       .map(
         (v, i) =>
-          `${i === 0 ? "M" : "L"}${x(i / (N - 1)).toFixed(1)},${y(v).toFixed(1)}`
+          `${i === 0 ? "M" : "L"}${xh(i / (N - 1)).toFixed(1)},${y(v).toFixed(1)}`
       )
       .join("");
-    const area = `${path}L${x(1).toFixed(1)},${H - PAD.bottom}L${PAD.left},${
+    const area = `${path}L${xh(1).toFixed(1)},${H - PAD.bottom}L${PAD.left},${
       H - PAD.bottom
     }Z`;
-    return { x, y, path, area, ticks: niceTicks(lo, hi) };
-  }, [samples]);
+    // The projection is a gentle curve when investments grow: sample it.
+    const projPath =
+      projEnd != null
+        ? Array.from({ length: 25 }, (_, k) => {
+            const days = (ahead * k) / 24;
+            const v = k === 0 ? samples[N - 1] : samples[N - 1] + (projAt(days) - points[points.length - 1].value);
+            return `${k === 0 ? "M" : "L"}${x(histFrac + (1 - histFrac) * (k / 24)).toFixed(1)},${y(v).toFixed(1)}`;
+          }).join("")
+        : null;
+    return { x, xh, y, histFrac, path, area, projPath, goalY: near ? y(goalValue!) : null, ticks: niceTicks(lo, hi) };
+    // projAt reads eff, which the deps below cover.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [samples, projEnd, ahead, points, goalValue, eff?.perMonth, eff?.growth, eff?.invest]);
 
   if (!geom || points.length < 2) {
     return (
@@ -141,19 +209,48 @@ export default function NetWorthChart({
     if (!rect) return;
     const px = ((e.clientX - rect.left) / rect.width) * W;
     const frac = (px - PAD.left) / (W - PAD.left - PAD.right);
-    const i = Math.round(frac * (points.length - 1));
-    setHover(Math.max(0, Math.min(points.length - 1, i)));
+    // Index into history, then on into the projection's days.
+    const i = Math.round(frac * (points.length - 1 + ahead));
+    setHover(Math.max(0, Math.min(points.length - 1 + ahead, i)));
   }
 
-  const h = hover != null ? points[hover] : null;
   const last = points[points.length - 1];
+  const projected = hover != null && hover > points.length - 1;
+  const h: Point | null =
+    hover == null
+      ? null
+      : projected
+        ? {
+            date: addDays(last.date, hover - (points.length - 1)),
+            value: projAt(hover - (points.length - 1)),
+          }
+        : points[hover];
+  const hActual = h && smooth && !projected ? actualByDate.get(h.date) : undefined;
   const xLabels = [0, Math.floor((points.length - 1) / 2), points.length - 1];
-  const hoverFrac = (i: number) => i / (points.length - 1);
+  // Position of history point i (or projection day past the end) across the plot.
+  const hoverFrac = (i: number) => i / (points.length - 1 + ahead);
+  const projEndDate = ahead ? addDays(last.date, ahead) : null;
 
   return (
     <div>
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex gap-1">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {canSmooth && (
+            <div className="mr-2 flex gap-0.5 rounded-md border border-line p-0.5" role="group" aria-label="Line">
+              {(["actual", "smoothed"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  aria-pressed={mode === m}
+                  className={`rounded px-2.5 py-0.5 text-xs transition-colors ${
+                    mode === m ? "bg-lift text-prose" : "text-faint hover:text-subtle"
+                  }`}
+                >
+                  {m === "actual" ? "Actual" : "Smoothed"}
+                </button>
+              ))}
+            </div>
+          )}
           {RANGES.map((r) => (
             <button
               key={r.key}
@@ -170,13 +267,11 @@ export default function NetWorthChart({
         </div>
         {h && (
           <div className="text-xs text-subtle tabular-nums">
-            {new Date(h.date + "T00:00:00").toLocaleDateString("en-US", {
-              month: "short",
-              day: "numeric",
-              year: "numeric",
-            })}
+            {fmtDay(h.date)}
             {" · "}
+            {projected && <span className="text-faint">on budget </span>}
             <span className="text-prose">{fmtUSD(h.value)}</span>
+            {hActual != null && <span className="text-faint"> · actual {fmtUSD(hActual)}</span>}
           </div>
         )}
       </div>
@@ -224,16 +319,43 @@ export default function NetWorthChart({
             key={i}
             x={geom.x(hoverFrac(i))}
             y={H - 8}
-            textAnchor={i === 0 ? "start" : i === points.length - 1 ? "end" : "middle"}
+            textAnchor={i === 0 ? "start" : i === points.length - 1 && !ahead ? "end" : "middle"}
             fontSize="11"
             fill="#8aa498"
           >
-            {new Date(points[i].date + "T00:00:00").toLocaleDateString("en-US", {
-              month: "short",
-              day: "numeric",
-            })}
+            {fmtDay(points[i].date, false)}
           </text>
         ))}
+        {projEndDate && (
+          <text x={geom.x(1)} y={H - 8} textAnchor="end" fontSize="11" fill="#8aa498">
+            {fmtDay(projEndDate, false)}
+          </text>
+        )}
+        {/* on-budget projection */}
+        {projEnd != null && (
+          <g className="fin-fade">
+            <path d={geom.projPath ?? ""} fill="none" stroke={PROJ} strokeWidth="1.5" strokeDasharray="5 4" />
+            <text
+              x={geom.x(1)}
+              y={geom.y(projEnd) + (projEnd >= samples[N - 1] ? -8 : 14)}
+              textAnchor="end"
+              fontSize="11"
+              fill={PROJ}
+              style={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              On budget: {shortUSD(projEnd)}
+            </text>
+          </g>
+        )}
+        {/* goal */}
+        {geom.goalY != null && goalValue != null && (
+          <g>
+            <line x1={PAD.left} x2={W - PAD.right} y1={geom.goalY} y2={geom.goalY} stroke={GOAL} strokeWidth="1" strokeDasharray="2 4" />
+            <text x={PAD.left + 6} y={geom.goalY - 5} fontSize="11" fill={GOAL} style={{ fontVariantNumeric: "tabular-nums" }}>
+              Goal {shortUSD(goalValue)}
+            </text>
+          </g>
+        )}
         {/* gradient area + animated line */}
         <path d={geom.area} fill="url(#nw-area)" className="fin-fade" />
         <path
@@ -246,7 +368,7 @@ export default function NetWorthChart({
         />
         {/* pulsing endpoint */}
         <circle
-          cx={geom.x(1)}
+          cx={geom.xh(1)}
           cy={geom.y(samples[N - 1])}
           r="4"
           fill={LINE}
@@ -254,7 +376,7 @@ export default function NetWorthChart({
           className="fin-pulse"
         />
         <circle
-          cx={geom.x(1)}
+          cx={geom.xh(1)}
           cy={geom.y(samples[N - 1])}
           r="4"
           fill={LINE}
@@ -277,13 +399,23 @@ export default function NetWorthChart({
               cx={geom.x(hoverFrac(hover))}
               cy={geom.y(h.value)}
               r="5"
-              fill={LINE}
+              fill={projected ? PROJ : LINE}
               stroke="#141c17"
               strokeWidth="2"
             />
           </g>
         )}
       </svg>
+      {smooth && <Assumptions projection={projection ?? null} eff={eff} overrides={overrides} setOverrides={setOverrides} />}
+      <GoalPanel
+        goal={goal}
+        onSaved={setGoal}
+        netWorthNow={(canSmooth ? smoothed! : data)[data.length - 1].value}
+        cash={cash}
+        eff={eff}
+        recentSpend={projection?.recentSpend ?? 0}
+      />
     </div>
   );
 }
+

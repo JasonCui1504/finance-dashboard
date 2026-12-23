@@ -32,17 +32,22 @@ import {
   listDashboardWarnings,
   listHoldings,
   listIncomeStreams,
+  listTransactions,
   monthlyEquivalent,
   type NetWorthCategory,
   type Snapshot,
 } from "../../lib/finance/queries";
 import { summarizePaychecks } from "../../lib/finance/paychecks";
 import { summarizeTax } from "../../lib/finance/tax";
-import { getLatestBrief, localDate } from "../../lib/finance/brief";
+import { smoothNetWorth, steadyMonthlyPay, STATEMENT_PAY_DAYS } from "../../lib/finance/smoothed";
+import { getTaxonomy, listSpendingBudgets } from "../../lib/finance/taxonomy";
+import { getGoal } from "../../lib/finance/goal";
+import { getBriefDismissals, getLatestBrief, localDate } from "../../lib/finance/brief";
 import AccessTimeline from "./components/AccessTimeline";
 import CashFlowViews from "./components/CashFlowViews";
 import ChatPanel from "./components/ChatPanel";
 import DailyBrief from "./components/DailyBrief";
+import { BRIEF_COLLAPSED_COOKIE } from "./components/briefCookie";
 import CdInterestChart from "./components/CdInterestChart";
 import Concentration from "./components/Concentration";
 import HoldingsTreemap from "./components/HoldingsTreemap";
@@ -50,9 +55,12 @@ import IncomeChart from "./components/IncomeChart";
 import NetWorthChart from "./components/NetWorthChart";
 import AllocationDonut from "./components/AllocationDonut";
 import CardCreditMeters from "./components/CardCreditMeters";
+import MonthlyCredits from "./components/MonthlyCredits";
 import CdLadder from "./components/CdLadder";
 import ProjectionCard from "./components/ProjectionCard";
 import SpendingRangeSection from "./components/SpendingRangeSection";
+import DataHealth from "./components/DataHealth";
+import { getDataHealth } from "../../lib/finance/dataHealth";
 import SubscriptionsSection from "./components/SubscriptionsSection";
 import StatTile from "./components/StatTile";
 import WarningBanner from "./components/WarningBanner";
@@ -163,6 +171,9 @@ export default async function DashboardPage() {
     warnings,
     latestBrief,
     lastTxDate,
+    allTransactions,
+    spendingBudgets,
+    taxonomy,
   ] = await Promise.all([
     getLatestSnapshot(),
     getSnapshotHistory(),
@@ -179,7 +190,7 @@ export default async function DashboardPage() {
     getSettings(),
     getCardCreditsForYear(thisMonth.slice(0, 4)),
     listCardBenefits(),
-    getBenefitProgress(thisMonth.slice(0, 4)),
+    getBenefitProgress(localDate()),
     getUntaggedCardCredits(thisMonth.slice(0, 4)),
     listBills(),
     listBillPayments(),
@@ -188,6 +199,9 @@ export default async function DashboardPage() {
     listDashboardWarnings(),
     getLatestBrief(),
     getLastTransactionDate(),
+    listTransactions(null),
+    listSpendingBudgets(),
+    getTaxonomy(),
   ]);
 
   // Net-worth categories the user has chosen to show. Everything net-worth
@@ -236,6 +250,65 @@ export default async function DashboardPage() {
   const change =
     prevNetWorth && prevNetWorth !== 0
       ? ((netWorthNow - prevNetWorth) / prevNetWorth) * 100
+      : null;
+
+  // --- Smoothed net worth: pay, bills and card spending counted when they're
+  // earned or used rather than when cash moves (lib/finance/smoothed.ts) ---
+  const paychecks = income
+    .filter((i) => i.frequency === "paycheck" && i.date_received)
+    .map((i) => ({ date: i.date_received!, amount: i.amount }));
+  const smoothInput = {
+    snapshots: history.map((s) => ({
+      date: s.date,
+      brokerage: s.total_brokerage,
+      bank: s.total_bank,
+      cds: s.total_cds,
+      retirement: s.total_retirement,
+    })),
+    include: {
+      brokerage: !hidden.has("brokerage"),
+      bank: !hidden.has("bank"),
+      cds: !hidden.has("cds"),
+      retirement: !hidden.has("retirement"),
+    },
+    paychecks,
+    bills,
+    billPayments,
+    charges: allTransactions.map((t) => ({ date: t.date, card_id: t.card_id, amount: t.amount })),
+    cards,
+  };
+  const smoothedData = smoothNetWorth(smoothInput);
+  const goal = await getGoal();
+
+  // --- On-budget projection: steady pay − bills − budgets per month ---
+  const steadyPay = steadyMonthlyPay(paychecks, localDate()) ?? 0;
+  const billsMonthly = bills.filter((b) => b.start_month <= thisMonth).reduce((s, b) => s + b.amount, 0);
+  // Budgets for what bills already cover (Rent's category, or a group holding
+  // it) would count those costs twice, so they're left out.
+  const billCats = new Set(bills.map((b) => b.category_id).filter((id): id is number => id != null));
+  const billGroups = new Set(taxonomy.categories.filter((c) => billCats.has(c.id)).map((c) => c.group_id));
+  const catName = new Map(taxonomy.categories.map((c) => [c.id, c.name]));
+  const countedBudgets = spendingBudgets.filter((b) =>
+    b.category_id != null ? !billCats.has(b.category_id) : !billGroups.has(b.group_id ?? -1)
+  );
+  const budgetsMonthly = countedBudgets.reduce((s, b) => s + b.monthly_limit, 0);
+  const projection =
+    steadyPay > 0 && !hidden.has("bank")
+      ? {
+          perMonth: steadyPay - billsMonthly - budgetsMonthly,
+          pay: steadyPay,
+          bills: billsMonthly,
+          budgets: budgetsMonthly,
+          budgetNames: countedBudgets
+            .map((b) => (b.category_id != null ? catName.get(b.category_id) : null))
+            .filter((n): n is string => Boolean(n)),
+          statementPayDays: STATEMENT_PAY_DAYS,
+          // Visible investments today, for an optional growth rate.
+          invest: snapshot
+            ? (hidden.has("brokerage") ? 0 : snapshot.total_brokerage) +
+              (hidden.has("retirement") ? 0 : snapshot.total_retirement)
+            : 0,
+        }
       : null;
 
   // --- Bank-update reminder (balances are manual; nudge if stale) ---
@@ -394,6 +467,8 @@ export default async function DashboardPage() {
 
   // --- Accessible vs. locked: what could be spent, and when ---
   const today = localDate(now);
+
+  const health = await getDataHealth({ today });
   const showCds = !hidden.has("cds");
   const maturedCds = showCds ? cds.filter((cd) => cd.maturity_date <= today) : [];
   const lockedCds = showCds ? cds.filter((cd) => cd.maturity_date > today) : [];
@@ -458,6 +533,7 @@ export default async function DashboardPage() {
   // Daily brief: when it was written, in the Mac's local time.
   const briefAt = latestBrief ? new Date(latestBrief.createdAt.replace(" ", "T") + "Z") : null;
   const briefIsToday = latestBrief?.date === localDate(now);
+  const briefDone = await getBriefDismissals(localDate(now));
   const briefLabel = briefAt
     ? briefIsToday
       ? `Today at ${briefAt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
@@ -496,19 +572,29 @@ export default async function DashboardPage() {
             </p>
           )}
         </div>
-        <Link
-          href="/dashboard/manage"
-          className="rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose"
-        >
-          Manage
-        </Link>
+        <div className="flex gap-2">
+          <Link
+            href="/dashboard/report"
+            className="rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose"
+          >
+            Report
+          </Link>
+          <Link
+            href="/dashboard/manage"
+            className="rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose"
+          >
+            Manage
+          </Link>
+        </div>
       </header>
 
       <DailyBrief
+        collapsed={cookieStore.get(BRIEF_COLLAPSED_COOKIE)?.value === "1"}
         brief={latestBrief}
         isToday={briefIsToday}
         generatedLabel={briefLabel}
         model={latestBrief?.model ?? null}
+        done={briefDone}
       />
 
       {!snapshot ? (
@@ -548,7 +634,13 @@ export default async function DashboardPage() {
           </div>
 
           <Card title="Net worth over time" delay={120}>
-            <NetWorthChart data={chartData} />
+            <NetWorthChart
+              data={chartData}
+              smoothed={smoothedData}
+              projection={projection && { ...projection, recentSpend: avgMonthlySpend }}
+              goal={goal}
+              cash={hidden.has("bank") ? null : cashOnHand}
+            />
           </Card>
 
           <div className="grid gap-5 md:grid-cols-2">
@@ -677,30 +769,40 @@ export default async function DashboardPage() {
       )}
 
       {(cards.length > 0 || bills.length > 0) && (
-        <Card title="Spending" delay={340}>
+        <Card title="Breakdown &amp; budgets" delay={336}>
           <SpendingRangeSection
             cards={cards.map((c) => ({ id: c.id, name: c.name, issuer: c.issuer }))}
             bills={bills.map((b) => ({ id: b.id, name: b.name }))}
             today={today}
           />
-          {(cardBenefits.length > 0 || cardCredits.count > 0) && (
+        </Card>
+      )}
+
+      {/* Card benefits are about what the cards give back, not what was
+          spent, so they get a card of their own under Spending. */}
+      {(cardBenefits.length > 0 || cardCredits.count > 0) && (
+        <Card title="Card credits" delay={339}>
+          <CardCreditMeters
+            today={today}
+            cards={cards}
+            benefits={cardBenefits}
+            progress={benefitProgress}
+            year={thisMonth.slice(0, 4)}
+            untagged={untaggedCredits}
+          />
+          {cardBenefits.some((b) => b.period === "monthly") && (
             <div className="mt-6 border-t border-line pt-5">
-              <CardCreditMeters
+              <MonthlyCredits
+                today={today}
                 cards={cards}
                 benefits={cardBenefits}
                 progress={benefitProgress}
-                year={thisMonth.slice(0, 4)}
-                untagged={untaggedCredits}
               />
             </div>
           )}
-          <p className="mt-4 text-xs text-faint">
-            Spending is tracked separately from net worth — it&apos;s a cash-flow
-            view, not a balance-sheet liability. Amounts known only per month
-            (manual card totals, bills) count on the 1st of their month.
-          </p>
         </Card>
       )}
+
 
       {cards.length > 0 && (
         <SubscriptionsSection cards={cards.map((c) => ({ id: c.id, name: c.name }))} delay={342} />
@@ -967,6 +1069,10 @@ export default async function DashboardPage() {
           </ul>
         </Card>
       )}
+
+      <Card title="Data health" delay={500}>
+        <DataHealth checks={health} />
+      </Card>
 
       <ChatPanel />
     </div>

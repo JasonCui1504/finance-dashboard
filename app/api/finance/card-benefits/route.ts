@@ -20,6 +20,8 @@ export async function POST(request: NextRequest) {
   const name = String(b.name ?? "").trim().slice(0, 120);
   const amount = Number(b.amount);
   const period = String(b.period ?? "annual");
+  const resets = String(b.resets ?? "calendar");
+  if (resets !== "calendar" && resets !== "anniversary") return badRequest("resets must be calendar or anniversary");
 
   if (!Number.isInteger(cardId) || cardId <= 0) return badRequest("card_id is required");
   if (!name) return badRequest("Name is required");
@@ -34,9 +36,9 @@ export async function POST(request: NextRequest) {
   if (!card.rows.length) return badRequest("Unknown card");
 
   await db.execute({
-    sql: `INSERT INTO card_benefits (card_id, name, amount, period, sort_order)
-          VALUES (?, ?, ?, ?, ?)`,
-    args: [cardId, name, amount, period, b.sort_order == null ? null : Number(b.sort_order)],
+    sql: `INSERT INTO card_benefits (card_id, name, amount, period, resets, sort_order)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+    args: [cardId, name, amount, period, resets, b.sort_order == null ? null : Number(b.sort_order)],
   });
   return Response.json({ ok: true }, { status: 201 });
 }

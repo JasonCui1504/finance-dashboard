@@ -19,7 +19,7 @@ const DAYS_PER_MONTH = 365.25 / 12;
 
 type CardRef = { id: number; name: string; issuer: string };
 type BillRef = { id: number; name: string };
-type Day = {
+export type Day = {
   date: string;
   card_id: number;
   category_id: number | null;
@@ -27,26 +27,26 @@ type Day = {
   spent: number;
   returned: number;
 };
-type MerchantDay = { date: string; name: string; category_id: number | null; amount: number };
-type Monthly = {
+export type MerchantDay = { date: string; name: string; category_id: number | null; amount: number };
+export type Monthly = {
   month: string;
   card_id: number | null;
   bill_id: number | null;
   category_id: number | null;
   amount: number;
 };
-type Taxonomy = {
+export type Taxonomy = {
   groups: { id: number; name: string }[];
   categories: { id: number; group_id: number; name: string }[];
 };
-type Budget = { group_id: number | null; category_id: number | null; monthly_limit: number };
+export type Budget = { group_id: number | null; category_id: number | null; monthly_limit: number };
 
 // Category keys within a window: a category id, or one of the buckets that
 // aren't categories — card credits, uncategorized, a card's manual total.
-const CREDITS = "credits";
-const NONE = "none";
-const MANUAL = "manual";
-const catKey = (id: number | null) => (id == null ? NONE : `c${id}`);
+export const CREDITS = "credits";
+export const NONE = "none";
+export const MANUAL = "manual";
+export const catKey = (id: number | null) => (id == null ? NONE : `c${id}`);
 
 type Preset = "30" | "90" | "ytd" | "custom";
 const PRESETS: { key: Preset; label: string }[] = [
@@ -127,7 +127,7 @@ type Totals = {
  * so two windows of equal length each get about one month of rent whichever
  * day they start on. Comparisons use `spread`; displayed totals don't.
  */
-function totalsFor(days: Day[], monthly: Monthly[], from: string, to: string, spread = false): Totals {
+export function totalsFor(days: Day[], monthly: Monthly[], from: string, to: string, spread = false): Totals {
   const t: Totals = {
     spent: 0,
     fixed: 0,
@@ -165,7 +165,7 @@ function totalsFor(days: Day[], monthly: Monthly[], from: string, to: string, sp
  * Folds amounts under category ids the taxonomy no longer has into
  * Uncategorized, so the groups always add up to the window's total.
  */
-function foldUnknown(t: Totals, known: Set<string>): Totals {
+export function foldUnknown(t: Totals, known: Set<string>): Totals {
   for (const map of [t.byCategory, t.billsByCategory]) {
     for (const [k, v] of [...map]) {
       if (known.has(k)) continue;
@@ -176,8 +176,19 @@ function foldUnknown(t: Totals, known: Set<string>): Totals {
   return t;
 }
 
-/** Top merchants per category key in [from, to], biggest first. */
-function merchantsFor(rows: MerchantDay[], from: string, to: string): Map<string, { name: string; total: number }[]> {
+// Merchant rows listed per category; past this, the rest fold into one "Other" row.
+const MAX_MERCHANT_ROWS = 6;
+
+/**
+ * Top merchants per category key in [from, to], biggest first. When there are
+ * more than MAX_MERCHANT_ROWS, the smallest (refunds included) are summed into
+ * a last "Other" row, so the rows still add up to the merchants' net.
+ */
+function merchantsFor(
+  rows: MerchantDay[],
+  from: string,
+  to: string
+): Map<string, { name: string; total: number; other?: boolean }[]> {
   const sums = new Map<string, Map<string, number>>();
   for (const r of rows) {
     if (r.date < from || r.date > to) continue;
@@ -185,16 +196,20 @@ function merchantsFor(rows: MerchantDay[], from: string, to: string): Map<string
     const m = sums.get(k) ?? sums.set(k, new Map()).get(k)!;
     m.set(r.name, (m.get(r.name) ?? 0) + r.amount);
   }
-  const out = new Map<string, { name: string; total: number }[]>();
+  const out = new Map<string, { name: string; total: number; other?: boolean }[]>();
   for (const [k, m] of sums) {
-    out.set(
-      k,
-      [...m.entries()]
-        .map(([name, total]) => ({ name, total }))
-        .filter((x) => Math.abs(x.total) >= 0.005)
-        .sort((a, b) => b.total - a.total)
-        .slice(0, 6)
-    );
+    const all = [...m.entries()]
+      .map(([name, total]) => ({ name, total }))
+      .filter((x) => Math.abs(x.total) >= 0.005)
+      .sort((a, b) => b.total - a.total);
+    if (all.length <= MAX_MERCHANT_ROWS) {
+      out.set(k, all);
+      continue;
+    }
+    const shown = all.slice(0, MAX_MERCHANT_ROWS - 1);
+    const rest = all.slice(MAX_MERCHANT_ROWS - 1);
+    const total = rest.reduce((s, x) => s + x.total, 0);
+    out.set(k, [...shown, { name: `Other (${rest.length} merchants)`, total, other: true }]);
   }
   return out;
 }

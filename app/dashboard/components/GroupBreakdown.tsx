@@ -16,7 +16,8 @@ export type BreakdownCategory = {
   prev: number | null;
   /** Budget scaled to the window, if one is set. */
   budget: number | null;
-  merchants: { name: string; total: number }[];
+  /** Biggest first; a last `other` row sums the merchants not listed. */
+  merchants: { name: string; total: number; other?: boolean }[];
 };
 
 export type BreakdownGroup = BreakdownCategory & {
@@ -161,8 +162,8 @@ export default function GroupBreakdown({
                       {catOpen && c.merchants.length > 0 && (
                         <ul className="mb-1 ml-2 flex flex-col gap-0.5 py-1 pl-2 text-xs">
                           {c.merchants.map((m) => (
-                            <li key={m.name} className="flex items-baseline gap-2">
-                              <span className="truncate text-faint">{m.name}</span>
+                            <li key={m.other ? "__other__" : m.name} className="flex items-baseline gap-2">
+                              <span className={`truncate text-faint ${m.other ? "italic" : ""}`}>{m.name}</span>
                               <span className="ml-auto tabular-nums text-subtle">{fmtUSD(m.total)}</span>
                             </li>
                           ))}

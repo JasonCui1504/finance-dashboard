@@ -86,6 +86,7 @@ const SCHEMA = [
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     issuer TEXT NOT NULL DEFAULT '',
+    statement_day INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
   `CREATE TABLE IF NOT EXISTS bills (
@@ -199,6 +200,15 @@ const SCHEMA = [
     brief TEXT NOT NULL,
     model TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  // Brief action items / warnings ticked off on the dashboard, per local date.
+  // Matched by text, so they stay hidden for the rest of that day only.
+  `CREATE TABLE IF NOT EXISTS brief_dismissals (
+    date TEXT NOT NULL,
+    section TEXT NOT NULL CHECK (section IN ('actions','warnings')),
+    item TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (date, section, item)
   )`,
 ];
 
@@ -340,6 +350,7 @@ async function migrate(client: Client): Promise<void> {
   }
 
   await migrateSpendingCategories(client);
+  await migrateSpendingCategoriesV3(client);
 
   // Bills used to repeat a fixed amount every month from their start month.
   // They're now logged month by month, so (once) turn that implied history
@@ -398,12 +409,31 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
     ["transactions", "card_credit_source", "TEXT NOT NULL DEFAULT 'auto'"],
     ["merchant_rules", "category_id", "INTEGER"],
     ["bills", "category_id", "INTEGER"],
+    // Day of the month (1-31) each card's statement closes, for reminders
+    // (lib/finance/brief.ts); later than a short month's end means its last day.
+    ["credit_cards", "statement_day", "INTEGER"],
+    // 1 = lumpy spending (trips, annual fees, big one-offs), kept apart from
+    // the everyday run rate on the dashboard. Only read where lumpy_set = 1;
+    // otherwise the threshold decides (lib/finance/lumpy.ts).
+    ["transactions", "lumpy", "INTEGER NOT NULL DEFAULT 0"],
+    // 1 once you mark a row lumpy or everyday by hand.
+    ["transactions", "lumpy_set", "INTEGER NOT NULL DEFAULT 0"],
+    // Day of the month a card's payment is due, and its anniversary (MM-DD),
+    // when anniversary-year credits reset.
+    ["credit_cards", "due_day", "INTEGER"],
+    ["credit_cards", "anniversary", "TEXT"],
+    // When an annual credit resets: 'calendar' (Jan 1) or 'anniversary'.
+    ["card_benefits", "resets", "TEXT NOT NULL DEFAULT 'calendar'"],
+    // Day of the month a bill is due, for the upcoming-cash calendar.
+    ["bills", "due_day", "INTEGER"],
   ];
   for (const [table, column, type] of columns) {
     if (!(await hasColumn(client, table, column))) {
       await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+  // Rows marked lumpy before the threshold existed were marked by hand.
+  await client.execute("UPDATE transactions SET lumpy_set = 1 WHERE lumpy = 1 AND lumpy_set = 0");
 
   const done = await client.execute(
     "SELECT value FROM settings WHERE key = 'spending_categories_v2'"
@@ -501,6 +531,129 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
     args: [],
   });
   await client.batch(out, "write");
+}
+
+/** Built-in category names before the v3 set, for renaming only untouched ones. */
+const V2_NAMES: Record<string, string> = { household: "Household", fun: "Fun" };
+
+/**
+ * The fuller category set (once): a Fees & other group, and Personal care,
+ * trip Food, Tours & activities, Gifts & donations, Education, Card & bank
+ * fees and Taxes & government. Categories you renamed, made or deleted stay
+ * as they are; a category you already made under one of the new names becomes
+ * the built-in one. Transactions don't move here: the re-sort under Manage →
+ * Categories previews that first.
+ */
+async function migrateSpendingCategoriesV3(client: Client): Promise<void> {
+  const done = await client.execute("SELECT value FROM settings WHERE key = 'spending_categories_v3'");
+  if (done.rows.length) return;
+  const read = async () => {
+    const [g, c] = await Promise.all([
+      client.execute("SELECT id, slug, name FROM spending_groups ORDER BY sort_order, id"),
+      client.execute("SELECT id, group_id, slug, name FROM spending_categories ORDER BY sort_order, id"),
+    ]);
+    return {
+      groups: g.rows.map((r) => ({ id: Number(r.id), slug: r.slug == null ? null : String(r.slug), name: String(r.name) })),
+      cats: c.rows.map((r) => ({
+        id: Number(r.id),
+        group_id: Number(r.group_id),
+        slug: r.slug == null ? null : String(r.slug),
+        name: String(r.name),
+      })),
+    };
+  };
+
+  // Groups: adopt one you made under the same name, else add it.
+  let { groups, cats } = await read();
+  for (const g of DEFAULT_GROUPS) {
+    if (groups.some((x) => x.slug === g.slug)) continue;
+    const same = groups.find((x) => x.slug == null && x.name.toLowerCase() === g.name.toLowerCase());
+    await client.execute(
+      same
+        ? { sql: "UPDATE spending_groups SET slug = ? WHERE id = ?", args: [g.slug, same.id] }
+        : { sql: "INSERT INTO spending_groups (slug, name, sort_order) VALUES (?, ?, 0)", args: [g.slug, g.name] }
+    );
+  }
+  ({ groups, cats } = await read());
+  const groupBySlug = new Map(groups.filter((g) => g.slug).map((g) => [g.slug!, g.id]));
+
+  // Categories new in this set. Insurance and the rest of the old set are
+  // left alone, so one you deleted stays deleted.
+  const NEW = new Set(["personal_care", "trip_food", "activities", "gifts", "education", "fees", "taxes"]);
+  const stmts: { sql: string; args: (string | number | null)[] }[] = [];
+  for (const c of DEFAULT_CATEGORIES) {
+    if (!NEW.has(c.slug) || cats.some((x) => x.slug === c.slug)) continue;
+    const same = cats.find((x) => x.slug == null && x.name.toLowerCase() === c.name.toLowerCase());
+    if (same) {
+      stmts.push({ sql: "UPDATE spending_categories SET slug = ? WHERE id = ?", args: [c.slug, same.id] });
+      continue;
+    }
+    const groupId = groupBySlug.get(c.group);
+    if (groupId == null) continue;
+    stmts.push({
+      sql: "INSERT OR IGNORE INTO spending_categories (group_id, slug, name, sort_order) VALUES (?, ?, ?, 0)",
+      args: [groupId, c.slug, c.name],
+    });
+  }
+
+  // Clearer names, only where you kept the old one and the new one is free.
+  for (const c of DEFAULT_CATEGORIES) {
+    const old = V2_NAMES[c.slug];
+    const cur = cats.find((x) => x.slug === c.slug);
+    if (!old || !cur || cur.name !== old) continue;
+    if (cats.some((x) => x.name.toLowerCase() === c.name.toLowerCase())) continue;
+    stmts.push(
+      { sql: "UPDATE spending_categories SET name = ? WHERE id = ?", args: [c.name, cur.id] },
+      { sql: "UPDATE transactions SET category = ? WHERE category_id = ?", args: [c.name, cur.id] },
+      { sql: "UPDATE merchant_rules SET category = ? WHERE category_id = ?", args: [c.name, cur.id] }
+    );
+  }
+  await client.batch(stmts, "write");
+
+  // Display order: groups and built-ins in the default order, each group's
+  // own categories after its built-ins, as you had them.
+  ({ groups, cats } = await read());
+  const order: { sql: string; args: (string | number | null)[] }[] = [];
+  const gRank = (slug: string | null) => {
+    const i = DEFAULT_GROUPS.findIndex((g) => g.slug === slug);
+    return i < 0 ? DEFAULT_GROUPS.length : i;
+  };
+  [...groups]
+    .map((g, i) => ({ g, i }))
+    .sort((a, z) => gRank(a.g.slug) - gRank(z.g.slug) || a.i - z.i)
+    .forEach(({ g }, i) => order.push({ sql: "UPDATE spending_groups SET sort_order = ? WHERE id = ?", args: [i, g.id] }));
+  const cRank = (slug: string | null) => {
+    const i = DEFAULT_CATEGORIES.findIndex((c) => c.slug === slug);
+    return i < 0 ? DEFAULT_CATEGORIES.length : i;
+  };
+  [...cats]
+    .map((c, i) => ({ c, i }))
+    .sort((a, z) => cRank(a.c.slug) - cRank(z.c.slug) || a.i - z.i)
+    .forEach(({ c }, i) => order.push({ sql: "UPDATE spending_categories SET sort_order = ? WHERE id = ?", args: [i, c.id] }));
+
+  // A taught rule the old set had nowhere better for.
+  const extras = cats.find((c) => c.slug === "trip_extras");
+  const utilities = cats.find((c) => c.slug === "utilities");
+  if (extras && utilities) {
+    order.push({
+      sql: "UPDATE merchant_rules SET category_id = ?, category = ? WHERE match_key LIKE 'known traveler%' AND category_id = ?",
+      args: [extras.id, extras.name, utilities.id],
+    });
+  }
+
+  const anyTx = await client.execute("SELECT 1 FROM transactions LIMIT 1");
+  if (anyTx.rows.length) {
+    order.push({
+      sql: "INSERT OR IGNORE INTO dashboard_warnings (text) VALUES (?)",
+      args: [
+        "New spending categories: Personal care, trip Food, Tours & activities, Gifts & donations, " +
+          "Education, Card & bank fees and Taxes & government. Review and apply the re-sort under " +
+          "Manage → Categories to move past transactions into them.",
+      ],
+    });
+  }
+  order.push({ sql: "INSERT INTO settings (key, value) VALUES ('spending_categories_v3', '1')", args: [] });
+  await client.batch(order, "write");
 }
 
 /** Returns the shared libSQL client, with the schema guaranteed to exist. */
