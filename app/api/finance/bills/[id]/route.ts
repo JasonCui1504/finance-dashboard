@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../../lib/finance/api";
 import { getDb } from "../../../../../lib/finance/db";
 import { resolveCategoryId } from "../../../../../lib/finance/taxonomy";
+import { parseStatementDay } from "../../../../../lib/finance/queries";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -23,6 +24,11 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   }
 
   const db = await getDb();
+  if ("due_day" in b) {
+    const dueDay = parseStatementDay(b.due_day);
+    if (dueDay === undefined) return badRequest("due_day must be a day of the month, 1-31");
+    await db.execute({ sql: "UPDATE bills SET due_day = ? WHERE id = ?", args: [dueDay, id] });
+  }
   if ("category_id" in b) {
     const cat = await resolveCategoryId(b.category_id);
     if (cat === "invalid") return badRequest("Unknown category");

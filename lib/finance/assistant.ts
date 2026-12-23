@@ -40,6 +40,8 @@ import {
   listMerchantRules,
   listTransactions,
   monthlyEquivalent,
+  ordinal,
+  statementCloses,
   type NetWorthCategory,
 } from "./queries";
 import { summarizeTax } from "./tax";
@@ -90,7 +92,6 @@ export async function buildFinanceContext(now = new Date()): Promise<string> {
   // The Mac's calendar date, as the dashboard uses (UTC runs a day ahead in US evenings).
   const today = now.toLocaleDateString("en-CA");
   const thisMonth = today.slice(0, 7);
-  const year = today.slice(0, 4);
 
   const [
     snapshot,
@@ -135,7 +136,7 @@ export async function buildFinanceContext(now = new Date()): Promise<string> {
     listSpendingBudgets(),
     getSettings(),
     listCardBenefits(),
-    getBenefitProgress(year),
+    getBenefitProgress(today),
     listBills(),
     listBillPayments(),
     listMerchantRules(),
@@ -381,8 +382,17 @@ export async function buildFinanceContext(now = new Date()): Promise<string> {
 
   const cardName = new Map(cards.map((c) => [c.id, clean(c.name)]));
   if (cards.length) {
-    out.push("\n## Credit cards");
-    for (const c of cards) out.push(`- ${cardName.get(c.id)}${c.issuer ? ` (${clean(c.issuer)})` : ""}`);
+    out.push("\n## Credit cards (statement closing day: last close → next close)");
+    for (const c of cards) {
+      const closes = c.statement_day != null ? statementCloses(c.statement_day, today) : null;
+      out.push(
+        `- ${cardName.get(c.id)}${c.issuer ? ` (${clean(c.issuer)})` : ""}${
+          closes
+            ? ` · statement closes on the ${ordinal(c.statement_day!)} of each month: last closed ${closes.last}, next closes ${closes.next}`
+            : " · statement closing day not set"
+        }`
+      );
+    }
     const cardMonths = [...new Set(cardSpendByMonth.map((c) => c.month))].sort().reverse();
     if (cardMonths.length) {
       out.push("Spend per card per month, newest first:");
@@ -403,10 +413,13 @@ export async function buildFinanceContext(now = new Date()): Promise<string> {
   }
   if (benefits.length) {
     const used = new Map(benefitProgress.map((p) => [p.benefit_id, p.used]));
-    out.push(`\n## Card benefits used in ${year} (used / amount per period)`);
+    const windowOf = new Map(benefitProgress.map((p) => [p.benefit_id, p]));
+    out.push("\n## Card benefits used in their current benefit year (used / amount per period)");
     for (const b of benefits) {
+      const w = windowOf.get(b.id);
+      const span = w ? ` · counted ${w.window_start} to ${w.window_end} (resets ${w.by_anniversary ? "on the card anniversary" : "Jan 1"})` : "";
       out.push(
-        `- ${cardName.get(b.card_id) ?? "Card"} — ${clean(b.name)}: ${usd(used.get(b.id) ?? 0)} / ${usd(b.amount)} ${b.period}`
+        `- ${cardName.get(b.card_id) ?? "Card"} — ${clean(b.name)}: ${usd(used.get(b.id) ?? 0)} / ${usd(b.amount)} ${b.period}${span}`
       );
     }
   }

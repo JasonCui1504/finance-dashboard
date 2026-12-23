@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { badRequest, requireSession } from "../../../../lib/finance/api";
 import { getDb } from "../../../../lib/finance/db";
-import { merchantKey } from "../../../../lib/finance/categories";
+import { OCCASION_SLUGS, merchantKey } from "../../../../lib/finance/categories";
 import { listTransactions } from "../../../../lib/finance/queries";
 import { detectCardCredits } from "../../../../lib/finance/cardCredits";
 import { applySubscriptionPass } from "../../../../lib/finance/resort";
@@ -37,7 +37,12 @@ export async function POST(request: NextRequest) {
   });
   if (!card.rows.length) return badRequest("Unknown card");
 
-  const names = new Map((await getTaxonomy()).categories.map((c) => [c.id, c.name]));
+  const taxonomy = await getTaxonomy();
+  const names = new Map(taxonomy.categories.map((c) => [c.id, c.name]));
+  // Trip food and the like say when, not who: they teach no merchant rule.
+  const occasion = new Set(
+    taxonomy.categories.filter((c) => c.slug && OCCASION_SLUGS.has(c.slug)).map((c) => c.id)
+  );
   const stmts = [];
   const taught = new Map<string, number | null>();
   for (const raw of rows) {
@@ -75,7 +80,7 @@ export async function POST(request: NextRequest) {
     });
     // A category you changed in the import preview teaches its merchant,
     // exactly like recategorizing one later.
-    if (byHand) {
+    if (byHand && !(categoryId != null && occasion.has(categoryId))) {
       const key = merchantKey(description);
       if (key.length >= 2) taught.set(key, categoryId);
     }
@@ -98,14 +103,22 @@ export async function POST(request: NextRequest) {
   return Response.json({ ok: true, imported, subscriptions, credits }, { status: 201 });
 }
 
-// Bulk hide/unhide. Hiding only collapses a row out of the Manage list —
-// no total, budget or category figure reads this column.
+// Bulk hide/unhide, or mark everyday/lumpy. Hiding only collapses a row out
+// of the Manage list: no total, budget or category figure reads that column.
 export async function PATCH(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
 
   const b = await request.json().catch(() => null);
-  if (typeof b?.hidden !== "boolean") return badRequest("hidden must be true or false");
+  // One flag per call: hidden (Manage list only) or lumpy (spending kind;
+  // null hands the rows back to the lumpy threshold).
+  const field =
+    typeof b?.hidden === "boolean"
+      ? "hidden"
+      : typeof b?.lumpy === "boolean" || (b && "lumpy" in b && b.lumpy === null)
+        ? "lumpy"
+        : null;
+  if (!field) return badRequest("hidden or lumpy must be true or false");
 
   const ids = Array.isArray(b.ids) ? b.ids : null;
   if (!ids || ids.length === 0) return badRequest("No transaction ids given");
@@ -117,9 +130,11 @@ export async function PATCH(request: NextRequest) {
   if (clean.length === 0) return badRequest("No valid transaction ids given");
 
   const db = await getDb();
+  const set =
+    field === "hidden" ? "hidden = ?" : b.lumpy === null ? "lumpy = ?, lumpy_set = 0" : "lumpy = ?, lumpy_set = 1";
   const rs = await db.execute({
-    sql: `UPDATE transactions SET hidden = ? WHERE id IN (${clean.map(() => "?").join(",")})`,
-    args: [b.hidden ? 1 : 0, ...clean],
+    sql: `UPDATE transactions SET ${set} WHERE id IN (${clean.map(() => "?").join(",")})`,
+    args: [b[field] ? 1 : 0, ...clean],
   });
   return Response.json({ ok: true, updated: rs.rowsAffected });
 }

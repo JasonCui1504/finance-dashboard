@@ -11,51 +11,80 @@ export const DEFAULT_GROUPS = [
   { slug: "essentials", name: "Essentials" },
   { slug: "travel", name: "Travel" },
   { slug: "lifestyle", name: "Lifestyle" },
+  { slug: "other", name: "Fees & other" },
 ] as const;
 
 export const DEFAULT_CATEGORIES = [
   { slug: "housing", name: "Housing", group: "fixed" },
   { slug: "utilities", name: "Utilities & phone", group: "fixed" },
-  { slug: "subscriptions", name: "Subscriptions", group: "fixed" },
   { slug: "insurance", name: "Insurance", group: "fixed" },
+  { slug: "subscriptions", name: "Subscriptions", group: "fixed" },
   { slug: "groceries", name: "Groceries", group: "essentials" },
   { slug: "getting_around", name: "Getting around", group: "essentials" },
   { slug: "health", name: "Health", group: "essentials" },
-  { slug: "household", name: "Household", group: "essentials" },
+  { slug: "personal_care", name: "Personal care", group: "essentials" },
+  { slug: "household", name: "Home & household", group: "essentials" },
   { slug: "flights", name: "Flights", group: "travel" },
   { slug: "lodging", name: "Lodging", group: "travel" },
   { slug: "car_rental", name: "Car rental", group: "travel" },
+  { slug: "trip_food", name: "Food", group: "travel" },
+  { slug: "activities", name: "Tours & activities", group: "travel" },
   { slug: "trip_extras", name: "Trip extras", group: "travel" },
   { slug: "dining", name: "Dining", group: "lifestyle" },
   { slug: "shopping", name: "Shopping", group: "lifestyle" },
-  { slug: "fun", name: "Fun", group: "lifestyle" },
+  { slug: "fun", name: "Entertainment", group: "lifestyle" },
+  { slug: "gifts", name: "Gifts & donations", group: "lifestyle" },
+  { slug: "education", name: "Education", group: "lifestyle" },
+  { slug: "fees", name: "Card & bank fees", group: "other" },
+  { slug: "taxes", name: "Taxes & government", group: "other" },
 ] as const;
 
 export type CategorySlug = (typeof DEFAULT_CATEGORIES)[number]["slug"];
 
+/**
+ * Categories that depend on the occasion, not the merchant: a Chipotle on a
+ * trip is trip food, the one near home is Dining. Picking one by hand never
+ * teaches a merchant rule, or every later Chipotle would follow it.
+ */
+export const OCCASION_SLUGS: ReadonlySet<string> = new Set(["trip_food"]);
+
 /** Label for transactions no rule could place. Not a stored category. */
 export const UNCATEGORIZED = "Uncategorized";
 
+// Airport food is trip food. Codes are matched only once a description has
+// already read as food, and the ones that are also words (SAN, SEA, DEN, …)
+// are left out.
+const AIRPORT =
+  /airport|\bterminal\b|hmshost|hms host|hudson news|paradies|\b(ord|mdw|bwi|dca|iad|sfo|sjc|lax|jfk|lga|ewr|bos|atl|dfw|iah|phx|msp|dtw|clt|mco|slc|pdx|bna|hnl|ogg|lih|sna|smf|rdu|msy|tpa|fll)\b/i;
+
 // First match wins, so order matters: travel comes before everyday transport
-// (an airline isn't "getting around"), insurance after trip extras (travel
-// insurance is a trip cost), subscriptions before shopping (Amazon Prime vs
-// Amazon), and dining before getting around (Uber Eats vs Uber).
+// (an airline isn't "getting around"), card fees and insurance after trip
+// extras (a bag fee and travel insurance are trip costs), subscriptions before
+// shopping (Amazon Prime vs Amazon), dining before getting around (Uber Eats
+// vs Uber), and the broad words (store, shop, market) come last.
 const RULES: [RegExp, CategorySlug][] = [
-  [/hertz|\bavis\b|enterprise rent|budget rent|national car|alamo|\bsixt\b|\bturo\b|thrifty|dollar rent|car rental|rental car|rent a car/i, "car_rental"],
-  [/airline|airways|air lines|delta air|united air|american air|southwest|jetblue|alaska air|spirit air|frontier air|hawaiian air|air canada|lufthansa|british air|emirates|qatar air|\bklm\b|air france|japan airlines|cathay|singapore air|eva air|korean air|ryanair|easyjet|aeromexico|volaris|airfare/i, "flights"],
-  [/hotel|marriott|hilton|hyatt|airbnb|vrbo|\bihg\b|holiday inn|sheraton|westin|four seasons|motel|resort|hostel|booking\.com|expedia|agoda|hotels\.com|trip\.com|priceline|hostelworld/i, "lodging"],
-  [/baggage|bag fee|travel insurance|tsa ?pre|global entry|clear ?me|priority pass|duty free|inflight|in-flight|gogo air/i, "trip_extras"],
-  [/insurance|geico|state farm|progressive ins|allstate|lemonade|liberty mutual|farmers ins|nationwide ins/i, "insurance"],
+  [/hertz|\bavis\b|enterprise rent|budget rent|national car|alamo|\bsixt\b|\bturo\b|thrifty|dollar rent|car rental|rental car|rent a car|zipcar|getaround/i, "car_rental"],
+  [/airline|airways|air lines|delta air|united air|american air|southwest|\bsouthwes\b|jetblue|alaska air|spirit air|frontier air|hawaiian air|air canada|lufthansa|british air|emirates|qatar air|\bklm\b|air france|japan airlines|cathay|singapore air|eva air|korean air|ryanair|easyjet|aeromexico|volaris|airfare/i, "flights"],
+  [/hotel|marriott|hilton|hyatt(?!sville)|airbnb|vrbo|\bihg\b|holiday inn|sheraton|westin|four seasons|motel|resort|hostel|booking\.com|expedia|agoda|hotels\.com|trip\.com|priceline|hostelworld/i, "lodging"],
+  [/baggage|bag fee|travel insurance|tsa ?pre|global entry|known traveler|clear ?me|priority pass|duty free|inflight|in-flight|gogo air|luggage|bounce\.com|\bbounce\b/i, "trip_extras"],
+  [/hmshost|hms host|hudson news|paradies/i, "trip_food"],
+  [/\btours?\b|snorkel|\bsurf|scuba|\bdive shop|kayak|excursion|safari|whale watch|national park|state park|universal (orlando|studios)|disneyland|disney world|walt disney world|six flags|cedar point|wb studio|warner bros|getyourguide|viator|klook|sightseeing|city ?pass|recreation\.gov/i, "activities"],
+  [/annual (membership )?fee|renewal (membership )?fee|card ?member fee|foreign (transaction|trans\.?|txn) fee|late (payment )?fee|interest charge|finance charge|overdraft|\batm\b.*fee|cash advance|returned payment|wire (transfer )?fee|monthly service fee|maintenance fee/i, "fees"],
+  [/insurance|geico|state farm|progressive ins|allstate|lemonade ins|liberty mutual|farmers ins|nationwide ins/i, "insurance"],
+  [/\birs\b|us treas|treasury|tax payment|tax pymt|franchise tax|dept of revenue|department of revenue|comptroller|\bdmv\b|motor vehicle|passport (agency|acceptance|services)|travel\.state\.gov|uscis|citation|county clerk|vital records/i, "taxes"],
   [/\brent\b|mortgage|apartment|property management|\bhoa\b|leasing office|landlord/i, "housing"],
-  [/electric|water district|comcast|xfinity|spectrum|verizon|at&t|t-mobile|mint mobile|google fi|utility|utilities|pg&e|edison|con ?ed\b|internet service|sewer|waste management|\bpower\b/i, "utilities"],
-  [/netflix|spotify|hulu|disney ?\+|disney plus|hbo|max\.com|youtube premium|patreon|prime video|amazon prime|icloud|apple\.com\/bill|apple music|dropbox|\bnyt\b|new york times|substack|audible|adobe|github|notion|openai|chatgpt|anthropic|claude\.ai|peloton|\bgym\b|fitness|equinox|classpass|annual membership|membership fee|alltrails|blink device|blink fitness/i, "subscriptions"],
-  [/whole foods|trader joe|safeway|kroger|costco|aldi|grocer|supermarket|wegmans|publix|h-?e-?b|sprouts|instacart|99 ranch|h ?mart|ralphs|vons|albertsons|food lion|stop & shop|meijer|grocery outlet|lucky supermarket|smart & final|king soopers|niemann|fred meyer|harris teeter|giant eagle|hy-?vee|winco|food 4 less|save mart|nob hill|raley/i, "groceries"],
-  [/pharmacy|\bcvs\b|walgreens|rite aid|medical|clinic|doctor|dental|dentist|hospital|optometr|kaiser|one medical|labcorp|quest diag|urgent care|physical therap|chiropract/i, "health"],
-  [/restaurant|caf[eé]|coffee|starbucks|mcdonald|chipotle|doordash|uber\W*eats|grubhub|dining|pizza|sushi|grill|taco|deli|bakery|dunkin|panera|jamba|smoothie|juice|burger king|\bkfc\b|wendy|popeyes|chick-?fil|shake shack|five guys|in-?n-?out|cava|sweetgreen|panda express|noodle|ramen|\bpho\b|eatery|kitchen|brewery|\bbar\b|bistro|\bwok\b|wings?\b|wngs|pinkberry|jack in the b|froyo|yogurt|boba|ice cream|creamery|cantina|\bbbq\b|\bfoods? llc/i, "dining"],
-  [/\buber\b|\blyft\b|shell|chevron|exxon|mobil|\barco\b|valero|\bgas\b|fuel|parking|transit|\bmetro\b|\bbart\b|clipper|\btoll|fastrak|e-?z ?pass|amtrak|caltrain|\bdidi\b|\bgrab\b|\bmtr\b|\bmrt\b|subway station|car wash|jiffy lube|auto repair|\bdmv\b|circle k|quiktrip|\bqt \d|wawa|sheetz|speedway|racetrac|sunoco|citgo|ventra|\blime\b|\bbird\b/i, "getting_around"],
-  [/home depot|lowe'?s|ikea|bed bath|container store|ace hardware|laundr|dry clean|barber|haircut|salon|u-?haul/i, "household"],
-  [/movie|cinema|\bamc\b|regal|theater|theatre|concert|ticketmaster|stubhub|seatgeek|eventbrite|\bsteam\b|playstation|xbox|nintendo|bowling|museum|\bzoo\b|golf|arcade|karaoke|universal (orlando|studios)|disneyland|disney world|walt disney|six flags|cedar point|wb studio|warner bros|recreation\.gov|national park|state park|aquarium|snorkel|\bsurf|\btours?\b/i, "fun"],
-  [/amazon|target|walmart|best buy|ebay|etsy|nike|apple store|nordstrom|macy|uniqlo|zara|h&m|sephora|ulta|\bstore\b|\bshop\b|wal-?mart|temu|shein|aliexpress|osprey|\brei\b|patagonia|gallery/i, "shopping"],
+  [/electric|water district|comcast|xfinity|spectrum|verizon|at&t|t-mobile|mint mobile|google fi|utility|utilities|pg&e|edison|con ?ed\b|internet service|sewer|waste management|\bpower\b|pepco|washington gas|dc water/i, "utilities"],
+  [/netflix|spotify|\bhulu\b|disney ?\+|disney plus|hbo|max\.com|youtube premium|patreon|prime video|amazon prime|icloud|apple\.com\/bill|apple music|dropbox|\bnyt\b|new york times|substack|audible|adobe|github|notion|openai|chatgpt|anthropic|claude\.ai|peloton|\bgym\b|fitness|equinox|classpass|alltrails|blink device|blink fitness|uber one|dashpass/i, "subscriptions"],
+  [/whole foods|trader joe|safeway|kroger|costco|aldi|grocer|supermarket|wegmans|publix|h-?e-?b|sprouts|instacart|99 ranch|h ?mart|ralphs|vons|albertsons|food lion|stop & shop|meijer|grocery outlet|lucky supermarket|smart & final|king soopers|niemann|fred meyer|harris teeter|giant eagle|hy-?vee|winco|food 4 less|save mart|nob hill|raley|giant food|\bgiant\b|\blidl\b|\bmarket\b|\bmart\b/i, "groceries"],
+  [/pharmacy|\bcvs\b|walgreens|rite aid|medical|clinic|doctor|dental|dentist|hospital|optometr|kaiser|one medical|labcorp|quest diag|urgent care|physical therap|chiropract|lemonaid|\bhealth\b|therapy|counseling|vision|eyewear|warby parker/i, "health"],
+  [/barber|haircut|hair salon|\bsalon\b|great clips|supercuts|sport clips|\bspa\b|massage|\bnails?\b|sephora|\bulta\b|bath & body|\blush\b|wax(ing)? center|european wax|drybar|cosmetic|beauty/i, "personal_care"],
+  [/restaurant|caf[eé]|coffee|starbucks|mcdonald|chipotle|doordash|uber\W*eats|grubhub|dining|pizza|sushi|grill|taco|deli|bakery|dunkin|panera|jamba|smoothie|juice|burger king|\bkfc\b|wendy|popeyes|chick-?fil|shake shack|five guys|in-?n-?out|cava|sweetgreen|panda express|noodle|ramen|\bpho\b|eatery|kitchen|brewery|\bbar\b|bistro|\bwok\b|wings?\b|wngs|pinkberry|jack in the b|froyo|yogurt|boba|ice cream|creamery|cantina|\bbbq\b|\bfoods? llc|poke|chicken|bibibop|dolcezza|tresidder/i, "dining"],
+  [/\buber\b|\blyft\b|shell|chevron|exxon|mobil|\barco\b|valero|\bgas\b|fuel|parking|transit|\bmetro\b|\bbart\b|clipper|\btoll|fastrak|e-?z ?pass|amtrak|caltrain|\bdidi\b|\bgrab\b|\bmtr\b|\bmrt\b|subway station|car wash|jiffy lube|auto repair|circle k|quiktrip|\bqt \d|wawa|sheetz|speedway|racetrac|sunoco|citgo|ventra|\blime\b|\bbird\b|royal farms|smartrip|wmata|charmpass/i, "getting_around"],
+  [/gofundme|donat|charit|red cross|unicef|wikimedia|actblue|winred|1-?800-?flowers|\bftd\b|florist|flowers|edible arrangement|gift card|giftcard|tithe|salvation army/i, "gifts"],
+  [/home depot|lowe'?s|ikea|wayfair|bed bath|container store|ace hardware|hardware|laundr|dry clean|cleaners|u-?haul|\bpods\b|just junk|junk removal|two men and a truck|moving|storage unit|public storage|extra space|cubesmart|furniture|mattress/i, "household"],
+  [/movie|cinema|\bamc\b|regal|theater|theatre|concert|ticketmaster|stubhub|seatgeek|eventbrite|\bsteam\b|playstation|xbox|nintendo|bowling|museum|\bzoo\b|golf|arcade|pinball|karaoke|aquarium|hot springs|\bski\b|lift ticket|climbing/i, "fun"],
+  [/tuition|coursera|udemy|\bedx\b|skillshare|masterclass|duolingo|khan academy|brilliant\.org|textbook|chegg|pearson|mcgraw|bookstore|barnes|\bbooks?\b|kindle|exam fee|registrar|\bcourse\b/i, "education"],
+  [/amazon|target|walmart|best buy|ebay|etsy|nike|apple store|nordstrom|macy|uniqlo|zara|h&m|\bstore\b|\bshop\b|wal-?mart|temu|shein|aliexpress|osprey|\brei\b|patagonia|gallery|tj ?maxx|marshalls|ross stores|old navy|\bgap\b/i, "shopping"],
 ];
 
 // Issuer boilerplate that carries no merchant signal. Amex tags every online
@@ -67,7 +96,10 @@ const DESCRIPTION_NOISE =
 /** Best-guess category slug from a transaction description, or null. */
 export function categorizeSlug(description: string): CategorySlug | null {
   const cleaned = description.replace(DESCRIPTION_NOISE, " ");
-  for (const [re, slug] of RULES) if (re.test(cleaned)) return slug;
+  for (const [re, slug] of RULES) {
+    if (!re.test(cleaned)) continue;
+    return slug === "dining" && AIRPORT.test(cleaned) ? "trip_food" : slug;
+  }
   return null;
 }
 
@@ -78,13 +110,18 @@ export function categorizeSlug(description: string): CategorySlug | null {
 export function issuerSlug(raw: string | null | undefined): CategorySlug | null {
   if (!raw) return null;
   const s = raw.toLowerCase();
+  if (/\bfees?\b|interest charge|adjustment/.test(s)) return "fees";
   if (/airline|air travel/.test(s)) return "flights";
   if (/lodging|hotel/.test(s)) return "lodging";
   if (/car rental|rental car/.test(s)) return "car_rental";
   if (/grocery|groceries|supermarket/.test(s)) return "groceries";
-  if (/dining|restaurant|food|bar/.test(s)) return "dining";
+  if (/dining|restaurant|food|\bbar\b/.test(s)) return "dining";
   if (/gas|fuel|automotive|transportation|transit|parking/.test(s)) return "getting_around";
+  if (/personal care|beauty/.test(s)) return "personal_care";
   if (/health|medical|pharmacy|drug/.test(s)) return "health";
+  if (/gift|donation|charit/.test(s)) return "gifts";
+  if (/education|tuition/.test(s)) return "education";
+  if (/government|\btax/.test(s)) return "taxes";
   if (/insurance/.test(s)) return "insurance";
   if (/utilit|phone|cable|internet/.test(s)) return "utilities";
   if (/subscription|streaming/.test(s)) return "subscriptions";

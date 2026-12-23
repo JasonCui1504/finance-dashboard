@@ -1,10 +1,10 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "../components/format";
-import CategorySelect, { useTaxonomy } from "./CategorySelect";
+import CategorySelect, { useTaxonomy, type Taxonomy } from "./CategorySelect";
 import { normalizeDescription } from "../../../lib/finance/categories";
 import { summarizeTax } from "../../../lib/finance/tax";
 import { CASH_TICKER } from "../../../lib/finance/prices";
@@ -46,13 +46,23 @@ type Income = {
   date_received: string | null;
   tax_withheld: number | null;
 };
-type CreditCard = { id: number; name: string; issuer: string };
+type CreditCard = {
+  id: number;
+  name: string;
+  issuer: string;
+  statement_day: number | null;
+  /** Day of the month the payment is due. */
+  due_day: number | null;
+  /** MM-DD: when anniversary-year credits reset. */
+  anniversary: string | null;
+};
 type Bill = {
   id: number;
   name: string;
   amount: number;
   start_month: string;
   category_id: number | null;
+  due_day: number | null;
 };
 type BillPayment = { id: number; bill_id: number; month: string; amount: number };
 type CardPayment = {
@@ -74,12 +84,16 @@ type Transaction = {
   is_card_credit: boolean;
   benefit_id: number | null;
   hidden: boolean;
+  /** Lumpy spending (trips, annual fees, one-offs); everyday otherwise. */
+  lumpy: boolean;
 };
 type Budget = {
   id: number;
   group_id: number | null;
   category_id: number | null;
   monthly_limit: number;
+  /** A group budget that is the sum of its categories' budgets. */
+  from_categories?: boolean;
 };
 type MerchantRule = {
   id: number;
@@ -93,6 +107,7 @@ type CardBenefit = {
   name: string;
   amount: number;
   period: "annual" | "monthly";
+  resets: "calendar" | "anniversary";
 };
 
 const TABS = [
@@ -132,6 +147,61 @@ const ghostBtnCls =
   "rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose";
 const linkBtnCls = "text-xs text-faint transition-colors hover:text-subtle";
 const delBtnCls = "text-xs text-faint transition-colors hover:text-red-400";
+
+/** 1 → "1st", 22 → "22nd", 13 → "13th". */
+function ordinal(n: number): string {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+}
+
+/**
+ * One part of a Manage tab in its own green box, with a title bar, so it's
+ * clear where each part starts and ends.
+ */
+function SectionBox({
+  title,
+  extra,
+  children,
+  open = true,
+  onToggle,
+}: {
+  title: string;
+  /** Shown after the title: a count, a short note. Stays visible when minimized. */
+  extra?: React.ReactNode;
+  children: React.ReactNode;
+  /** With onToggle, the title minimizes the box to its title bar. */
+  open?: boolean;
+  onToggle?: () => void;
+}) {
+  return (
+    <section className="overflow-hidden rounded-xl border border-accent-dim bg-surface">
+      <header
+        className={`flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-l-4 border-accent-dim border-l-accent bg-accent-dim/40 px-4 py-2.5 ${
+          open ? "border-b" : ""
+        }`}
+      >
+        {onToggle ? (
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-expanded={open}
+            title={open ? "Minimize" : "Expand"}
+            className="flex items-baseline gap-1.5 text-left"
+          >
+            <span className="w-3 text-xs text-faint" aria-hidden>
+              {open ? "▾" : "▸"}
+            </span>
+            <h3 className="text-sm font-semibold text-prose">{title}</h3>
+          </button>
+        ) : (
+          <h3 className="text-sm font-semibold text-prose">{title}</h3>
+        )}
+        {extra}
+      </header>
+      {open && <div className="flex flex-col gap-3 p-4">{children}</div>}
+    </section>
+  );
+}
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -323,6 +393,51 @@ function useList<T>(path: string) {
   }, [path]);
   useEffect(reload, [reload]);
   return { items, loaded, reload };
+}
+
+/**
+ * A day-of-month box saved when you leave it: blank clears it, anything but
+ * 1-31 is refused and put back.
+ */
+function DayInput({
+  value,
+  ariaLabel,
+  onSave,
+  onInvalid,
+}: {
+  value: number | null;
+  ariaLabel: string;
+  onSave: (day: number | null) => void;
+  onInvalid: () => void;
+}) {
+  return (
+    <input
+      key={value ?? "none"}
+      type="number"
+      min="1"
+      max="31"
+      step="1"
+      placeholder="—"
+      aria-label={ariaLabel}
+      defaultValue={value ?? ""}
+      onBlur={(e) => {
+        const raw = e.target.value.trim();
+        const next = raw === "" ? null : Number(raw);
+        if (next !== null && !(Number.isInteger(next) && next >= 1 && next <= 31)) {
+          onInvalid();
+          e.target.value = value == null ? "" : String(value);
+          return;
+        }
+        if (next !== value) onSave(next);
+      }}
+      className="w-14 rounded border border-line bg-canvas px-1.5 py-1 text-xs tabular-nums text-prose outline-none focus:border-accent"
+    />
+  );
+}
+
+/** "Mar 14" for an MM-DD anniversary. */
+function anniversaryLabel(mmdd: string): string {
+  return new Date(`2000-${mmdd}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 function Row({ children }: { children: React.ReactNode }) {
@@ -1802,8 +1917,10 @@ function SettingsTab({ note, touch }: TabProps) {
 
 // ---------- Spending (credit cards + monthly amounts) ----------
 
+/** This month on the Mac's own calendar (UTC is already tomorrow in US evenings). */
 function currentMonth(): string {
-  return new Date().toISOString().slice(0, 7);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
 /** "2026-09" -> "September 2026" */
@@ -1923,6 +2040,16 @@ function BillsSection({ note, touch }: TabProps) {
     }
   }
 
+  async function setDueDay(b: Bill, due_day: number | null) {
+    try {
+      await api(`/api/finance/bills/${b.id}`, { method: "PUT", body: JSON.stringify({ due_day }) });
+      refresh();
+      note("ok", due_day ? `${b.name}: due on the ${ordinal(due_day)}.` : `${b.name}: due day cleared.`);
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
   async function removeBill(b: Bill) {
     if (!confirm(`Delete "${b.name}" and every month logged for it? Past spending totals will drop.`)) return;
     await api(`/api/finance/bills/${b.id}`, { method: "DELETE" });
@@ -1930,10 +2057,9 @@ function BillsSection({ note, touch }: TabProps) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <SectionBox title="Bills">
       <div>
-        <h3 className="text-sm font-medium text-subtle">Bills</h3>
-        <p className="mt-1 text-xs text-faint">
+        <p className="text-xs text-faint">
           Costs paid outside your cards, like rent or internet. Log what each one
           actually came to every month; they count toward spending under the
           Bills category.
@@ -2056,6 +2182,15 @@ function BillsSection({ note, touch }: TabProps) {
                 className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-subtle outline-none focus:border-accent"
               />
               <label className="ml-auto flex items-center gap-1.5 text-xs text-faint">
+                due on day
+                <DayInput
+                  value={b.due_day}
+                  ariaLabel={`Due day for ${b.name}`}
+                  onInvalid={() => note("err", "Pick a day from 1 to 31.")}
+                  onSave={(day) => setDueDay(b, day)}
+                />
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-faint">
                 usually $
                 <input
                   type="number"
@@ -2100,7 +2235,7 @@ function BillsSection({ note, touch }: TabProps) {
           <button className={btnCls}>Add bill</button>
         </form>
       </div>
-    </div>
+    </SectionBox>
   );
 }
 
@@ -2186,8 +2321,34 @@ const isDone = (i: ChecklistItem) => i.auto !== null || i.marked;
  */
 function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
   const [data, setData] = useState<ChecklistData | null>(null);
-  const [month, setMonth] = useState(() => recentMonths(currentMonth(), 2)[1]);
+  // Opens on the current month and follows it: on the 1st a fresh month's
+  // checklist takes over, even with the page left open. A month you pick
+  // stays picked until then.
+  const [latest, setLatest] = useState(currentMonth);
+  const [picked, setPicked] = useState<string | null>(null);
+  const month = picked ?? latest;
+  const setMonth = (m: string) => setPicked(m === latest ? null : m);
   const [ownRev, setOwnRev] = useState(0);
+
+  const latestRef = useRef(latest);
+  useEffect(() => {
+    const check = () => {
+      const now = currentMonth();
+      if (now === latestRef.current) return;
+      latestRef.current = now;
+      setLatest(now);
+      setPicked(null);
+      setOwnRev((r) => r + 1);
+    };
+    const id = window.setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+  }, []);
 
   useEffect(() => {
     api<ChecklistData>("/api/finance/checklist")
@@ -2211,17 +2372,16 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
 
   const items = checklistFor(data, month);
   const doneCount = items.filter(isDone).length;
-  const months = recentMonths(currentMonth(), 6).reverse();
+  const months = recentMonths(latest, 6).reverse();
   const groups = [
     { label: "Card statements", items: items.filter((i) => i.kind === "card") },
     { label: "Bills", items: items.filter((i) => i.kind === "bill") },
   ].filter((g) => g.items.length > 0);
 
   return (
-    <div className="flex flex-col gap-3">
+    <SectionBox title="Monthly checklist">
       <div>
-        <h3 className="text-sm font-medium text-subtle">Monthly checklist</h3>
-        <p className="mt-1 text-xs text-faint">
+        <p className="text-xs text-faint">
           Whether each card statement and bill is in for the month. Imports, card
           totals and logged bills tick themselves; mark the rest done by hand (a
           card you didn&apos;t use, a bill that skipped a month).
@@ -2299,7 +2459,7 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
           </div>
         ))}
       </div>
-    </div>
+    </SectionBox>
   );
 }
 
@@ -2325,14 +2485,17 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     name: "",
     amount: "",
     period: "annual",
+    resets: "calendar",
   });
-  const [cardForm, setCardForm] = useState({ name: "", issuer: "" });
+  const emptyCard = { name: "", issuer: "", statement_day: "", due_day: "", anniversary: "" };
+  const [cardForm, setCardForm] = useState(emptyCard);
   const [pay, setPay] = useState({ card_id: "", month: currentMonth(), amount: "" });
   const [showManual, setShowManual] = useState(false);
   const [txSearch, setTxSearch] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
   const [filterCard, setFilterCard] = useState("");
   const [filterHidden, setFilterHidden] = useState<"exclude" | "include" | "only">("exclude");
+  const [filterKind, setFilterKind] = useState<"" | "everyday" | "lumpy">("");
   const [collapsedMonths, setCollapsedMonths] = useState<Set<string>>(new Set());
   const [selectedTx, setSelectedTx] = useState<Set<number>>(new Set());
   const [wipeConfirm, setWipeConfirm] = useState("");
@@ -2343,11 +2506,74 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     try {
       await api("/api/finance/credit-cards", {
         method: "POST",
-        body: JSON.stringify(cardForm),
+        body: JSON.stringify({
+          name: cardForm.name,
+          issuer: cardForm.issuer,
+          statement_day: cardForm.statement_day ? Number(cardForm.statement_day) : null,
+          due_day: cardForm.due_day ? Number(cardForm.due_day) : null,
+          anniversary: cardForm.anniversary || null,
+        }),
       });
-      setCardForm({ name: "", issuer: "" });
+      setCardForm(emptyCard);
       reloadCards();
       setRev((r) => r + 1);
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  async function setCardFields(
+    c: CreditCard,
+    patch: { statement_day?: number | null; due_day?: number | null; anniversary?: string | null },
+    message: string
+  ) {
+    try {
+      await api(`/api/finance/credit-cards/${c.id}`, {
+        method: "PUT",
+        body: JSON.stringify(patch),
+      });
+      reloadCards();
+      touch();
+      note("ok", message);
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  async function setBenefitResets(b: CardBenefit, resets: "calendar" | "anniversary") {
+    try {
+      await api(`/api/finance/card-benefits/${b.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: b.name, amount: b.amount, period: b.period, resets }),
+      });
+      reloadBenefits();
+      touch();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  /** Monthly ↔ annual, converting the amount ($120/yr ↔ $10/mo). */
+  async function setBenefitPeriod(b: CardBenefit, period: "annual" | "monthly") {
+    if (period === b.period) return;
+    const amount = Math.round((period === "monthly" ? b.amount / 12 : b.amount * 12) * 100) / 100;
+    if (
+      !window.confirm(
+        `Count "${b.name}" as ${fmtUSD(amount)} ${period === "monthly" ? "a month" : "a year"} instead of ${fmtUSD(b.amount)} ${
+          b.period === "monthly" ? "a month" : "a year"
+        }?`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api(`/api/finance/card-benefits/${b.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: b.name, amount, period }),
+      });
+      reloadBenefits();
+      touch();
+      note("ok", `${b.name}: ${fmtUSD(amount)} ${period === "monthly" ? "per month" : "per year"}.`);
     } catch (err) {
       note("err", err instanceof Error ? err.message : "Failed");
     }
@@ -2418,9 +2644,10 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           name: benefitForm.name,
           amount: Number(benefitForm.amount),
           period: benefitForm.period,
+          resets: benefitForm.period === "annual" ? benefitForm.resets : "calendar",
         }),
       });
-      setBenefitForm({ card_id: benefitForm.card_id, name: "", amount: "", period: "annual" });
+      setBenefitForm({ card_id: benefitForm.card_id, name: "", amount: "", period: "annual", resets: benefitForm.resets });
       reloadBenefits();
       touch();
     } catch (err) {
@@ -2525,6 +2752,24 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     }
   }
 
+  async function setTxLumpy(ids: number[], lumpy: boolean) {
+    if (ids.length === 0) return;
+    try {
+      const res = await api<{ updated?: number }>("/api/finance/transactions", {
+        method: "PATCH",
+        body: JSON.stringify({ ids, lumpy }),
+      });
+      if (ids.length > 1) {
+        setSelectedTx(new Set());
+        note("ok", `Marked ${res?.updated ?? ids.length} transactions as ${lumpy ? "lumpy" : "everyday"}.`);
+      }
+      reloadTx();
+      touch();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
   async function removeSelectedTx(ids: number[]) {
     if (ids.length === 0) return;
     if (
@@ -2571,9 +2816,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     <div className="flex flex-col gap-8">
       <MonthlyChecklist note={note} rev={rev} />
 
-      {/* Credit cards */}
-      <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium text-subtle">Credit cards</h3>
+      <SectionBox title="Credit cards">
         <form onSubmit={addCard} className="flex flex-wrap items-end gap-2">
           <Field label="Card name">
             <input
@@ -2592,14 +2835,102 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
               className={inputCls}
             />
           </Field>
+          <Field label="Statement closes on day">
+            <input
+              type="number"
+              min="1"
+              max="31"
+              step="1"
+              placeholder="e.g. 15"
+              value={cardForm.statement_day}
+              onChange={(e) => setCardForm({ ...cardForm, statement_day: e.target.value })}
+              className={`${inputCls} w-28`}
+            />
+          </Field>
+          <Field label="Payment due on day">
+            <input
+              type="number"
+              min="1"
+              max="31"
+              step="1"
+              placeholder="e.g. 10"
+              value={cardForm.due_day}
+              onChange={(e) => setCardForm({ ...cardForm, due_day: e.target.value })}
+              className={`${inputCls} w-28`}
+            />
+          </Field>
+          <Field label="Anniversary (optional)">
+            <input
+              type="date"
+              value={cardForm.anniversary}
+              onChange={(e) => setCardForm({ ...cardForm, anniversary: e.target.value })}
+              className={inputCls}
+            />
+          </Field>
           <button className={btnCls}>Add card</button>
         </form>
+        <p className="text-xs text-faint">
+          The day each statement closes lets the daily brief remind you a few days
+          ahead and nudge you to import it once it&apos;s out. The anniversary (the
+          day you opened the card, any year) is when its anniversary-year credits reset.
+        </p>
         <ul>
           {cards.map((c) => (
             <Row key={c.id}>
               <span className="text-prose">{c.name}</span>
               {c.issuer && <span className="text-xs text-faint">{c.issuer}</span>}
-              <span className="ml-auto" />
+              <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1">
+                <label className="flex items-center gap-1.5 text-xs text-faint">
+                  closes on day
+                  <DayInput
+                    value={c.statement_day}
+                    ariaLabel={`Statement closing day for ${c.name}`}
+                    onInvalid={() => note("err", "Pick a day from 1 to 31.")}
+                    onSave={(day) =>
+                      setCardFields(
+                        c,
+                        { statement_day: day },
+                        day ? `${c.name}: statement closes on the ${ordinal(day)}.` : `${c.name}: statement day cleared.`
+                      )
+                    }
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-faint">
+                  due on day
+                  <DayInput
+                    value={c.due_day}
+                    ariaLabel={`Payment due day for ${c.name}`}
+                    onInvalid={() => note("err", "Pick a day from 1 to 31.")}
+                    onSave={(day) =>
+                      setCardFields(
+                        c,
+                        { due_day: day },
+                        day ? `${c.name}: payment due on the ${ordinal(day)}.` : `${c.name}: due day cleared.`
+                      )
+                    }
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-faint">
+                  anniversary
+                  <input
+                    key={c.anniversary ?? "none"}
+                    type="date"
+                    aria-label={`Anniversary for ${c.name}`}
+                    defaultValue={c.anniversary ? `${new Date().getFullYear()}-${c.anniversary}` : ""}
+                    onBlur={(e) => {
+                      const next = e.target.value ? e.target.value.slice(5) : null;
+                      if (next !== c.anniversary) {
+                        setCardFields(
+                          c,
+                          { anniversary: next },
+                          next ? `${c.name}: anniversary ${anniversaryLabel(next)}.` : `${c.name}: anniversary cleared.`
+                        );
+                      }
+                    }}
+                    className="rounded border border-line bg-canvas px-1.5 py-1 text-xs tabular-nums text-prose outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
               <button onClick={() => removeCard(c)} className={delBtnCls}>
                 delete
               </button>
@@ -2612,100 +2943,146 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
             </p>
           )}
         </ul>
-      </div>
+      </SectionBox>
+
+      {cards.length > 0 && (
+        <SectionBox title="Card benefits">
+          <p className="text-xs text-faint">
+            The credits each card gives you back. Defining them lets the
+            dashboard show how much of each is still unused.
+          </p>
+          <form onSubmit={addBenefit} className="flex flex-wrap items-end gap-2">
+            <Field label="Card">
+              <select
+                required
+                value={benefitForm.card_id}
+                onChange={(e) =>
+                  setBenefitForm({ ...benefitForm, card_id: e.target.value })
+                }
+                className={inputCls}
+              >
+                <option value="">Select card</option>
+                {cards.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Benefit">
+              <input
+                required
+                placeholder="e.g. Airline fee credit"
+                value={benefitForm.name}
+                onChange={(e) =>
+                  setBenefitForm({ ...benefitForm, name: e.target.value })
+                }
+                className={inputCls}
+              />
+            </Field>
+            <Field label="Amount">
+              <input
+                required
+                type="number"
+                step="0.01"
+                min="0.01"
+                placeholder="200"
+                value={benefitForm.amount}
+                onChange={(e) =>
+                  setBenefitForm({ ...benefitForm, amount: e.target.value })
+                }
+                className={`${inputCls} w-28`}
+              />
+            </Field>
+            <Field label="Amount is">
+              <select
+                value={benefitForm.period}
+                onChange={(e) =>
+                  setBenefitForm({ ...benefitForm, period: e.target.value })
+                }
+                className={inputCls}
+              >
+                <option value="annual">per year</option>
+                <option value="monthly">per month</option>
+              </select>
+            </Field>
+            {benefitForm.period === "annual" && (
+              <Field label="Resets on">
+                <select
+                  value={benefitForm.resets}
+                  onChange={(e) => setBenefitForm({ ...benefitForm, resets: e.target.value })}
+                  className={inputCls}
+                >
+                  <option value="calendar">Jan 1 (calendar year)</option>
+                  <option value="anniversary">Card anniversary</option>
+                </select>
+              </Field>
+            )}
+            <button className={btnCls}>Add benefit</button>
+          </form>
+          <ul>
+            {benefits.map((b) => (
+              <Row key={b.id}>
+                <span className="text-prose">{b.name}</span>
+                <span className="text-xs text-faint">
+                  {cardName(b.card_id)} · {fmtUSD(b.amount)}{" "}
+                  {b.period === "monthly" ? "/mo" : "/yr"}
+                </span>
+                <span className="ml-auto" />
+                <select
+                  aria-label={`Whether ${b.name} is a monthly or annual credit`}
+                  value={b.period}
+                  onChange={(e) => setBenefitPeriod(b, e.target.value as "annual" | "monthly")}
+                  className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
+                >
+                  <option value="annual">annual credit</option>
+                  <option value="monthly">monthly credit</option>
+                </select>
+                {b.period === "annual" ? (
+                  <label className="flex items-center gap-1.5 text-xs text-faint">
+                    resets
+                    <select
+                      aria-label={`When ${b.name} resets`}
+                      value={b.resets}
+                      onChange={(e) => setBenefitResets(b, e.target.value as "calendar" | "anniversary")}
+                      className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
+                    >
+                      <option value="calendar">Jan 1</option>
+                      <option value="anniversary">
+                        {(() => {
+                          const a = cards.find((c) => c.id === b.card_id)?.anniversary;
+                          return a ? `on anniversary (${anniversaryLabel(a)})` : "on anniversary (not set)";
+                        })()}
+                      </option>
+                    </select>
+                  </label>
+                ) : (
+                  <span className="text-xs text-faint">resets monthly</span>
+                )}
+                {b.period === "annual" &&
+                  b.resets === "anniversary" &&
+                  !cards.find((c) => c.id === b.card_id)?.anniversary && (
+                    <span className="text-xs text-[#c98500]">set the card&apos;s anniversary above</span>
+                  )}
+                <button onClick={() => removeBenefit(b)} className={delBtnCls}>
+                  delete
+                </button>
+              </Row>
+            ))}
+            {benefits.length === 0 && (
+              <p className="py-3 text-sm text-faint">
+                No benefits yet — add one to start tracking what&apos;s unused.
+              </p>
+            )}
+          </ul>
+        </SectionBox>
+      )}
 
       <BillsSection note={note} touch={touch} />
 
       {cards.length > 0 && (
         <>
-          {/* Card benefits */}
-          <div className="flex flex-col gap-3">
-            <h3 className="text-sm font-medium text-subtle">Card benefits</h3>
-            <p className="text-xs text-faint">
-              The credits each card gives you back. Defining them lets the
-              dashboard show how much of each is still unused.
-            </p>
-            <form onSubmit={addBenefit} className="flex flex-wrap items-end gap-2">
-              <Field label="Card">
-                <select
-                  required
-                  value={benefitForm.card_id}
-                  onChange={(e) =>
-                    setBenefitForm({ ...benefitForm, card_id: e.target.value })
-                  }
-                  className={inputCls}
-                >
-                  <option value="">Select card</option>
-                  {cards.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Benefit">
-                <input
-                  required
-                  placeholder="e.g. Airline fee credit"
-                  value={benefitForm.name}
-                  onChange={(e) =>
-                    setBenefitForm({ ...benefitForm, name: e.target.value })
-                  }
-                  className={inputCls}
-                />
-              </Field>
-              <Field label="Amount">
-                <input
-                  required
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  placeholder="200"
-                  value={benefitForm.amount}
-                  onChange={(e) =>
-                    setBenefitForm({ ...benefitForm, amount: e.target.value })
-                  }
-                  className={`${inputCls} w-28`}
-                />
-              </Field>
-              <Field label="Resets">
-                <select
-                  value={benefitForm.period}
-                  onChange={(e) =>
-                    setBenefitForm({ ...benefitForm, period: e.target.value })
-                  }
-                  className={inputCls}
-                >
-                  <option value="annual">per year</option>
-                  <option value="monthly">per month</option>
-                </select>
-              </Field>
-              <button className={btnCls}>Add benefit</button>
-            </form>
-            <ul>
-              {benefits.map((b) => (
-                <Row key={b.id}>
-                  <span className="text-prose">{b.name}</span>
-                  <span className="text-xs text-faint">
-                    {cardName(b.card_id)} · {fmtUSD(b.amount)}{" "}
-                    {b.period === "monthly" ? "/mo" : "/yr"}
-                  </span>
-                  <span className="ml-auto" />
-                  <button onClick={() => removeBenefit(b)} className={delBtnCls}>
-                    delete
-                  </button>
-                </Row>
-              ))}
-              {benefits.length === 0 && (
-                <p className="py-3 text-sm text-faint">
-                  No benefits yet — add one to start tracking what&apos;s unused.
-                </p>
-              )}
-            </ul>
-          </div>
-
-          <div className="flex flex-col gap-3">
-            <h3 className="text-sm font-medium text-subtle">Import a statement</h3>
+          <SectionBox title="Import a statement">
             <StatementImport
               cards={cards}
               onImported={(n) => {
@@ -2715,7 +3092,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
               }}
               onError={(msg) => note("err", msg)}
             />
-          </div>
+          </SectionBox>
 
           {/* Recent transactions */}
           {(() => {
@@ -2729,14 +3106,16 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                     : String(t.category_id) === filterCategory)) &&
                 (filterCard === "" || String(t.card_id) === filterCard) &&
                 (filterHidden === "include" ||
-                  (filterHidden === "only" ? t.hidden : !t.hidden))
+                  (filterHidden === "only" ? t.hidden : !t.hidden)) &&
+                (filterKind === "" || (filterKind === "lumpy") === t.lumpy)
             );
             const hiddenCount = transactions.filter((t) => t.hidden).length;
             const filterActive =
               q !== "" ||
               filterCategory !== "" ||
               filterCard !== "" ||
-              filterHidden !== "exclude";
+              filterHidden !== "exclude" ||
+              filterKind !== "";
             const filteredTotal = filtered.reduce((s, t) => s + t.amount, 0);
             const selectedShown = filtered.filter((t) => selectedTx.has(t.id));
             const allShownSelected =
@@ -2755,15 +3134,16 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
               g.total = g.rows.reduce((s, t) => s + t.amount, 0);
             }
             return (
-              <div className="flex flex-col gap-3">
-                <h3 className="text-sm font-medium text-subtle">
-                  Recent transactions{" "}
-                  {transactions.length > 0 && (
-                    <span className="text-xs font-normal text-faint">
+              <SectionBox
+                title="Recent transactions"
+                extra={
+                  transactions.length > 0 && (
+                    <span className="text-xs text-faint">
                       ({filterActive ? `${filtered.length} of ${transactions.length}` : transactions.length})
                     </span>
-                  )}
-                </h3>
+                  )
+                }
+              >
                 {transactions.length === 0 ? (
                   <p className="text-sm text-faint">
                     No imported transactions yet. Import a statement above.
@@ -2821,6 +3201,16 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                         <option value="include">Show hidden</option>
                         <option value="only">Only hidden</option>
                       </select>
+                      <select
+                        value={filterKind}
+                        onChange={(e) => setFilterKind(e.target.value as "" | "everyday" | "lumpy")}
+                        className={inputCls}
+                        title="Everyday spending or lumpy spending (trips, annual fees, one-offs)"
+                      >
+                        <option value="">Everyday and lumpy</option>
+                        <option value="everyday">Everyday only</option>
+                        <option value="lumpy">Lumpy only</option>
+                      </select>
                       {filterActive && (
                         <>
                           <button
@@ -2830,6 +3220,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                               setFilterCategory("");
                               setFilterCard("");
                               setFilterHidden("exclude");
+                              setFilterKind("");
                             }}
                             className={linkBtnCls}
                           >
@@ -2870,13 +3261,19 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                             >
                               Type
                             </th>
+                            <th
+                              className="p-2 font-normal"
+                              title="Everyday spending, or lumpy: trips, annual fees and other one-offs kept apart on the dashboard"
+                            >
+                              Kind
+                            </th>
                             <th className="p-2 font-normal"></th>
                           </tr>
                         </thead>
                         <tbody>
                           {filtered.length === 0 ? (
                             <tr>
-                              <td colSpan={8} className="p-4 text-center text-sm text-faint">
+                              <td colSpan={9} className="p-4 text-center text-sm text-faint">
                                 No transactions match those filters.
                               </td>
                             </tr>
@@ -2896,7 +3293,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                                     onChange={() => setMonthSelected(ids, !allSelected)}
                                   />
                                 </td>
-                                <td colSpan={7} className="p-2">
+                                <td colSpan={8} className="p-2">
                                   <button
                                     type="button"
                                     onClick={() => toggleMonthCollapsed(g.month)}
@@ -2999,6 +3396,19 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                           </div>
                         </td>
                         <td className="p-2">
+                          <select
+                            aria-label={`Kind of spending for ${t.description}`}
+                            value={t.lumpy ? "lumpy" : "everyday"}
+                            onChange={(e) => setTxLumpy([t.id], e.target.value === "lumpy")}
+                            className={`rounded border bg-canvas px-1.5 py-1 text-xs outline-none focus:border-accent ${
+                              t.lumpy ? "border-[#c98500] text-[#e0a84a]" : "border-line text-prose"
+                            }`}
+                          >
+                            <option value="everyday">Everyday</option>
+                            <option value="lumpy">Lumpy</option>
+                          </select>
+                        </td>
+                        <td className="p-2">
                           <button onClick={() => removeTx(t.id)} className={delBtnCls}>
                             delete
                           </button>
@@ -3039,6 +3449,22 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                         className={`${ghostBtnCls} disabled:opacity-40`}
                       >
                         Unhide selected
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedShown.every((t) => t.lumpy)}
+                        onClick={() => setTxLumpy(selectedShown.map((t) => t.id), true)}
+                        className={`${ghostBtnCls} disabled:opacity-40`}
+                      >
+                        Mark lumpy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedShown.every((t) => !t.lumpy)}
+                        onClick={() => setTxLumpy(selectedShown.map((t) => t.id), false)}
+                        className={`${ghostBtnCls} disabled:opacity-40`}
+                      >
+                        Mark everyday
                       </button>
                       <button
                         type="button"
@@ -3097,12 +3523,21 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                     </div>
                   </>
                 )}
-              </div>
+              </SectionBox>
             );
           })()}
 
-          {/* Manual monthly total (fallback) */}
-          <div className="flex flex-col gap-3">
+          <LumpyReview
+            cards={cards}
+            rev={rev}
+            note={note}
+            onChanged={() => {
+              reloadTx();
+              touch();
+            }}
+          />
+
+          <SectionBox title="Monthly card totals" extra={<span className="text-xs text-faint">for a card without a statement</span>}>
             <button
               type="button"
               onClick={() => setShowManual((v) => !v)}
@@ -3171,7 +3606,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                 </ul>
               </>
             )}
-          </div>
+          </SectionBox>
         </>
       )}
     </div>
@@ -3314,6 +3749,397 @@ function ResortChanges({
  * groups and categories, the merchant rules you've taught, budgets, and the
  * reviewed re-sort that applies all of it to past transactions.
  */
+type LumpyItem = {
+  id: number;
+  card_id: number;
+  date: string;
+  description: string;
+  amount: number;
+  category: string;
+  lumpy: boolean;
+  by_you: boolean;
+  over: boolean;
+};
+type LumpyData = { threshold: number | null; items: LumpyItem[] };
+const LUMPY_OPEN_KEY = "manage.lumpy.open";
+
+/**
+ * Every transaction counted as lumpy, to check: the ones the threshold
+ * flagged (keep them or send them back to everyday), the ones you marked,
+ * and the big ones you've set to everyday.
+ */
+function LumpyReview({
+  cards,
+  rev,
+  note,
+  onChanged,
+}: {
+  cards: CreditCard[];
+  rev: number;
+  note: Note;
+  onChanged: () => void;
+}) {
+  const [data, setData] = useState<LumpyData | null>(null);
+  const [showEveryday, setShowEveryday] = useState(false);
+  // Minimized or not, remembered on this Mac between visits. Nothing renders
+  // before the list loads in the browser, so the server's guess never shows.
+  const [open, setOpen] = useState(() =>
+    typeof window === "undefined" ? true : localStorage.getItem(LUMPY_OPEN_KEY) !== "0"
+  );
+  function toggleOpen() {
+    setOpen((o) => {
+      localStorage.setItem(LUMPY_OPEN_KEY, o ? "0" : "1");
+      return !o;
+    });
+  }
+  useEffect(() => {
+    api<LumpyData>("/api/finance/lumpy")
+      .then(setData)
+      .catch(() => setData(null));
+  }, [rev]);
+  if (!data) return null;
+
+  const cardName = new Map(cards.map((c) => [c.id, c.name]));
+  const flagged = data.items.filter((i) => i.lumpy && !i.by_you);
+  const confirmed = data.items.filter((i) => i.lumpy && i.by_you);
+  const everyday = data.items.filter((i) => !i.lumpy);
+  const total = [...flagged, ...confirmed].reduce((s, i) => s + i.amount, 0);
+  const thr = data.threshold;
+
+  async function mark(ids: number[], lumpy: boolean | null, ok: string) {
+    if (!ids.length) return;
+    try {
+      await api("/api/finance/transactions", { method: "PATCH", body: JSON.stringify({ ids, lumpy }) });
+      note("ok", ok);
+      onChanged();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Update failed");
+    }
+  }
+  async function saveThreshold(v: number | null) {
+    try {
+      setData(await api<LumpyData>("/api/finance/lumpy", { method: "PUT", body: JSON.stringify({ threshold: v }) }));
+      note("ok", v == null ? "Lumpy threshold off: only rows you mark count." : `Charges of ${fmtUSD(v, 0)} or more now count as lumpy.`);
+      onChanged();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Could not save the threshold");
+    }
+  }
+
+  const item = (i: LumpyItem, actions: React.ReactNode, tag: string) => (
+    <li key={i.id} className="flex flex-col gap-0.5 border-t border-line py-2 text-sm transition-colors hover:bg-lift/30">
+      <span className="flex items-baseline gap-3">
+        <span className="shrink-0 tabular-nums text-faint">
+          {i.date.slice(5).replace("-", "/")}/{i.date.slice(2, 4)}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-prose" title={i.description}>
+          {i.description}
+        </span>
+        <span className="shrink-0 tabular-nums text-prose">{fmtUSD(i.amount)}</span>
+      </span>
+      <span className="flex flex-wrap items-baseline gap-x-3 text-xs text-faint">
+        <span className="min-w-0 flex-1">
+          {i.category} · {cardName.get(i.card_id) ?? "card"} · {tag}
+        </span>
+        <span className="flex gap-3">{actions}</span>
+      </span>
+    </li>
+  );
+  const why = (i: LumpyItem) => (i.by_you ? (i.over ? "kept by you" : "marked by you") : `over ${fmtUSD(thr ?? 0, 0)}`);
+
+  return (
+    <SectionBox
+      title="Lumpy spending"
+      open={open}
+      onToggle={toggleOpen}
+      extra={
+        <span className="text-xs text-faint">
+          {flagged.length + confirmed.length} rows · {fmtUSD(total, 0)}
+          {flagged.length ? ` · ${flagged.length} to review` : ""}
+        </span>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-subtle">
+        <span>Count charges of</span>
+        <BudgetInput
+          key={`thr:${thr ?? ""}`}
+          label="Lumpy threshold"
+          value={thr}
+          suffix="or more as lumpy"
+          placeholder="off"
+          onSave={saveThreshold}
+        />
+      </div>
+      <p className="text-xs text-faint">
+        Lumpy spending (trips, annual fees, big one-offs) is shown apart from everyday spending on the dashboard.
+        Refunds that big count too; card credits never do. Anything you set by hand stays the way you set it, whatever
+        the threshold. Clear the box to turn the threshold off.
+      </p>
+
+      {flagged.length > 0 && (
+        <div>
+          <div className="flex items-baseline gap-3 pb-1">
+            <h4 className="text-xs font-medium uppercase tracking-wide text-subtle">To review · {flagged.length}</h4>
+            <button
+              type="button"
+              className={linkBtnCls}
+              onClick={() => mark(flagged.map((i) => i.id), true, `Kept ${flagged.length} as lumpy.`)}
+            >
+              keep all as lumpy
+            </button>
+          </div>
+          <ul>
+            {flagged.map((i) =>
+              item(
+                i,
+                <>
+                  <button type="button" className={linkBtnCls} onClick={() => mark([i.id], true, "Kept as lumpy.")}>
+                    keep
+                  </button>
+                  <button type="button" className={linkBtnCls} onClick={() => mark([i.id], false, "Moved to everyday.")}>
+                    everyday
+                  </button>
+                </>,
+                why(i)
+              )
+            )}
+          </ul>
+        </div>
+      )}
+
+      {confirmed.length > 0 && (
+        <div>
+          <h4 className="pb-1 text-xs font-medium uppercase tracking-wide text-subtle">Lumpy · {confirmed.length}</h4>
+          <ul>
+            {confirmed.map((i) =>
+              item(
+                i,
+                <button type="button" className={linkBtnCls} onClick={() => mark([i.id], false, "Moved to everyday.")}>
+                  everyday
+                </button>,
+                why(i)
+              )
+            )}
+          </ul>
+        </div>
+      )}
+
+      {flagged.length + confirmed.length === 0 && (
+        <p className="py-2 text-sm text-faint">
+          Nothing counts as lumpy yet.{" "}
+          {thr == null
+            ? "Set a threshold above, or mark rows Lumpy in Recent transactions."
+            : `No charge is ${fmtUSD(thr, 0)} or more.`}
+        </p>
+      )}
+
+      {everyday.length > 0 && (
+        <div>
+          <button type="button" className={linkBtnCls} onClick={() => setShowEveryday((v) => !v)}>
+            {showEveryday ? "▾" : "▸"} {everyday.length} over {fmtUSD(thr ?? 0, 0)} you set to everyday
+          </button>
+          {showEveryday && (
+            <ul className="mt-1">
+              {everyday.map((i) =>
+                item(
+                  i,
+                  <button type="button" className={linkBtnCls} onClick={() => mark([i.id], true, "Marked lumpy.")}>
+                    lumpy
+                  </button>,
+                  "everyday by you"
+                )
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+    </SectionBox>
+  );
+}
+
+/** A budget amount that saves when you leave the box or press Enter; empty removes it. */
+function BudgetInput({
+  value,
+  label,
+  onSave,
+  suffix = "/mo",
+  placeholder = "none",
+}: {
+  value: number | null;
+  label: string;
+  onSave: (v: number | null) => void;
+  suffix?: string;
+  placeholder?: string;
+}) {
+  // Null while not being edited: the box shows the saved value.
+  const [text, setText] = useState<string | null>(null);
+  const shown = text ?? (value == null ? "" : String(Math.round(value * 100) / 100));
+  function commit() {
+    if (text == null) return;
+    const t = text.trim().replace(/[$,]/g, "");
+    setText(null);
+    const next = t === "" ? null : Number(t);
+    if (next != null && (!Number.isFinite(next) || next < 0)) return;
+    if (next === value) return;
+    onSave(next);
+  }
+  return (
+    <span className="flex items-center justify-end gap-1 text-xs text-faint">
+      $
+      <input
+        aria-label={label}
+        inputMode="decimal"
+        placeholder={placeholder}
+        value={shown}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setText(null);
+        }}
+        className="w-24 rounded border border-line bg-canvas px-1.5 py-1 text-right text-sm tabular-nums text-prose outline-none placeholder:text-faint/60 focus:border-accent"
+      />
+      {suffix}
+    </span>
+  );
+}
+
+type Typical = { months: string[]; byCategory: Record<number, number> };
+
+/**
+ * Budgets laid out the way spending is grouped: one for each group
+ * (Essentials, Travel) and, under it, one for any category inside it.
+ * Each row shows what that line typically costs a month.
+ */
+function BudgetPlanner({
+  taxonomy,
+  budgets,
+  run,
+}: {
+  taxonomy: Taxonomy;
+  budgets: Budget[];
+  run: (action: () => Promise<unknown>, ok?: string) => Promise<void>;
+}) {
+  const [typical, setTypical] = useState<Typical | null>(null);
+  useEffect(() => {
+    api<Typical>("/api/finance/budgets/typical")
+      .then(setTypical)
+      .catch(() => setTypical(null));
+  }, [budgets]);
+
+  const groupBudget = (id: number) => budgets.find((b) => b.group_id === id);
+  const catBudget = (id: number) => budgets.find((b) => b.category_id === id);
+  const typ = (catId: number) => typical?.byCategory[catId] ?? 0;
+  const monthNames = (typical?.months ?? []).map((m) =>
+    new Date(`${m}-01T00:00:00`).toLocaleDateString("en-US", { month: "short" })
+  );
+
+  function save(target: { group_id: number } | { category_id: number }, existing: Budget | undefined, v: number | null) {
+    if (v == null) {
+      if (!existing) return;
+      run(() => api("/api/finance/budgets", { method: "DELETE", body: JSON.stringify({ id: existing.id }) }), "Budget removed.");
+      return;
+    }
+    run(() => api("/api/finance/budgets", { method: "POST", body: JSON.stringify({ ...target, monthly_limit: v }) }), "Budget saved.");
+  }
+
+  // A group with category budgets comes back already summed from them.
+  const planned = taxonomy.groups.reduce((s, g) => s + (groupBudget(g.id)?.monthly_limit ?? 0), 0);
+  const typicalAll = taxonomy.categories.reduce((s, c) => s + typ(c.id), 0);
+  const typLabel = (v: number) => (typical?.months.length ? (Math.abs(v) < 0.5 ? "—" : fmtUSD(v, 0)) : "");
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-xs text-faint">
+        Set one number for a group, or fill in its categories and the group becomes their total. Changes save when
+        you leave the box; clear a box to remove that budget. Budgets scale to whatever date range the dashboard
+        shows.
+        {typical?.months.length
+          ? ` "Typical" is the average of ${monthNames.join(", ")}, your latest complete month${monthNames.length === 1 ? "" : "s"}.`
+          : ""}
+      </p>
+      <div className="grid grid-cols-[1fr_auto_auto] items-center text-sm">
+        <span className="px-3 pb-1 text-xs text-faint">Group / category</span>
+        <span className="px-3 pb-1 text-right text-xs text-faint">Typical</span>
+        <span className="pb-1 text-right text-xs text-faint">Budget</span>
+        {taxonomy.groups.map((g) => {
+          const cats = taxonomy.categories.filter((c) => c.group_id === g.id);
+          const own = groupBudget(g.id);
+          const summed = cats.some((c) => catBudget(c.id));
+          const blank = cats.filter((c) => !catBudget(c.id)).map((c) => c.name);
+          const groupTypical = cats.reduce((t, c) => t + typ(c.id), 0);
+          return (
+            <Fragment key={g.id}>
+              <span className="mt-2 rounded-l-md border-y border-l border-accent-dim bg-accent-dim/30 px-3 py-2 font-medium text-prose">
+                {g.name}
+              </span>
+              <span className="mt-2 border-y border-accent-dim bg-accent-dim/30 px-3 py-2 text-right tabular-nums text-subtle">
+                {typLabel(groupTypical)}
+              </span>
+              <span className="mt-2 rounded-r-md border-y border-r border-accent-dim bg-accent-dim/30 py-1 pr-2">
+                {summed ? (
+                  <span
+                    aria-label={`${g.name} monthly budget, the total of its categories`}
+                    className="flex items-center justify-end gap-1 py-1 text-xs text-faint"
+                  >
+                    <span className="w-24 pr-1.5 text-right text-sm font-medium tabular-nums text-prose">
+                      {fmtUSD(own?.monthly_limit ?? 0, 0)}
+                    </span>
+                    /mo
+                  </span>
+                ) : (
+                  <BudgetInput
+                    key={`g${g.id}:${own?.monthly_limit ?? ""}`}
+                    label={`${g.name} monthly budget`}
+                    value={own?.monthly_limit ?? null}
+                    onSave={(v) => save({ group_id: g.id }, own, v)}
+                  />
+                )}
+              </span>
+              {summed && (
+                <span className="col-span-3 px-3 pt-1 text-xs text-faint">
+                  Total of its categories.
+                  {blank.length
+                    ? ` ${blank.join(", ")} ${blank.length === 1 ? "has" : "have"} no budget, so ${blank.length === 1 ? "it counts" : "they count"} as $0.`
+                    : ""}{" "}
+                  Clear them all to set one number for {g.name} instead.
+                </span>
+              )}
+              {cats.map((c) => {
+                const b = catBudget(c.id);
+                return (
+                  <Fragment key={c.id}>
+                    <span className="border-b border-line py-1.5 pl-8 text-subtle">{c.name}</span>
+                    <span className="border-b border-line px-3 py-1.5 text-right text-xs tabular-nums text-faint">
+                      {typLabel(typ(c.id))}
+                    </span>
+                    <span className="border-b border-line py-1 pr-2">
+                      <BudgetInput
+                        key={`c${c.id}:${b?.monthly_limit ?? ""}`}
+                        label={`${c.name} monthly budget`}
+                        value={b?.monthly_limit ?? null}
+                        onSave={(v) => save({ category_id: c.id }, b, v)}
+                      />
+                    </span>
+                  </Fragment>
+                );
+              })}
+            </Fragment>
+          );
+        })}
+        <span className="mt-3 border-t border-accent-dim px-3 pt-2 font-medium text-prose">Planned a month</span>
+        <span className="mt-3 border-t border-accent-dim px-3 pt-2 text-right tabular-nums text-subtle">
+          {typLabel(typicalAll)}
+        </span>
+        <span className="mt-3 border-t border-accent-dim pt-2 pr-2 text-right tabular-nums text-prose">
+          {planned > 0 ? `${fmtUSD(planned, 0)}/mo` : "—"}
+        </span>
+      </div>
+      <p className="text-xs text-faint">Planned adds up the group budgets. Groups with no budget aren&apos;t counted.</p>
+    </div>
+  );
+}
+
 function CategoriesTab({ note, touch }: TabProps) {
   const { taxonomy, reload: reloadTax } = useTaxonomy();
   const { items: rules, reload: reloadRules } = useList<MerchantRule>("/api/finance/merchant-rules");
@@ -3325,7 +4151,6 @@ function CategoriesTab({ note, touch }: TabProps) {
   const [newCat, setNewCat] = useState<Record<number, string>>({});
   const [newGroup, setNewGroup] = useState("");
   const [deleting, setDeleting] = useState<{ id: number; moveTo: number | null } | null>(null);
-  const [budgetForm, setBudgetForm] = useState({ target: "", monthly_limit: "" });
   const [ruleSearch, setRuleSearch] = useState("");
 
   function refreshAll() {
@@ -3399,12 +4224,6 @@ function CategoriesTab({ note, touch }: TabProps) {
       })
     );
 
-  const groupName = (id: number | null) => taxonomy.groups.find((g) => g.id === id)?.name ?? "";
-  const cat = (id: number | null) => taxonomy.categories.find((c) => c.id === id);
-  const budgetLabel = (b: Budget) =>
-    b.group_id != null
-      ? `${groupName(b.group_id)} (whole group)`
-      : `${groupName(cat(b.category_id)?.group_id ?? null)} › ${cat(b.category_id)?.name ?? "?"}`;
   const shownRules = rules.filter(
     (r) => !ruleSearch.trim() || r.match_key.includes(ruleSearch.trim().toLowerCase())
   );
@@ -3722,90 +4541,12 @@ function CategoriesTab({ note, touch }: TabProps) {
       </div>
 
       {/* Budgets */}
-      <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium text-subtle">Monthly budgets</h3>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const [kind, id] = budgetForm.target.split(":");
-            run(
-              () =>
-                api("/api/finance/budgets", {
-                  method: "POST",
-                  body: JSON.stringify({
-                    [kind === "g" ? "group_id" : "category_id"]: Number(id),
-                    monthly_limit: Number(budgetForm.monthly_limit),
-                  }),
-                }),
-              "Budget saved."
-            );
-            setBudgetForm({ ...budgetForm, monthly_limit: "" });
-          }}
-          className="flex flex-wrap items-end gap-2"
-        >
-          <Field label="For">
-            <select
-              required
-              value={budgetForm.target}
-              onChange={(e) => setBudgetForm({ ...budgetForm, target: e.target.value })}
-              className={inputCls}
-            >
-              <option value="">Choose…</option>
-              <optgroup label="Whole group">
-                {taxonomy.groups.map((g) => (
-                  <option key={g.id} value={`g:${g.id}`}>
-                    {g.name}
-                  </option>
-                ))}
-              </optgroup>
-              {taxonomy.groups.map((g) => (
-                <optgroup key={g.id} label={g.name}>
-                  {taxonomy.categories
-                    .filter((c) => c.group_id === g.id)
-                    .map((c) => (
-                      <option key={c.id} value={`c:${c.id}`}>
-                        {c.name}
-                      </option>
-                    ))}
-                </optgroup>
-              ))}
-            </select>
-          </Field>
-          <Field label="Monthly limit">
-            <input
-              required
-              type="number"
-              step="0.01"
-              min="0"
-              value={budgetForm.monthly_limit}
-              onChange={(e) => setBudgetForm({ ...budgetForm, monthly_limit: e.target.value })}
-              className={`${inputCls} w-32`}
-            />
-          </Field>
-          <button className={btnCls}>Set budget</button>
-        </form>
-        <ul>
-          {budgets.map((b) => (
-            <Row key={b.id}>
-              <span className="text-prose">{budgetLabel(b)}</span>
-              <span className="ml-auto tabular-nums text-subtle">{fmtUSD(b.monthly_limit)}/mo</span>
-              <button
-                onClick={() =>
-                  run(() => api("/api/finance/budgets", { method: "DELETE", body: JSON.stringify({ id: b.id }) }))
-                }
-                className={delBtnCls}
-              >
-                delete
-              </button>
-            </Row>
-          ))}
-          {budgets.length === 0 && (
-            <p className="py-4 text-sm text-faint">
-              No budgets set. Budgets scale to whatever date range the dashboard shows.
-            </p>
-          )}
-        </ul>
-      </div>
+      <SectionBox
+        title="Monthly budgets"
+        extra={<span className="text-xs text-faint">by group, with any category inside it</span>}
+      >
+        <BudgetPlanner taxonomy={taxonomy} budgets={budgets} run={run} />
+      </SectionBox>
     </div>
   );
 }

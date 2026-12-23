@@ -10,7 +10,8 @@ export async function GET(request: NextRequest) {
 }
 
 // Upsert a monthly limit for a whole group ({ group_id }) or one category
-// ({ category_id }).
+// ({ category_id }). A group with category budgets is budgeted at their sum,
+// so it can't be given an amount of its own (see listSpendingBudgets).
 export async function POST(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
@@ -27,6 +28,14 @@ export async function POST(request: NextRequest) {
     const g = await db.execute({ sql: "SELECT id FROM spending_groups WHERE id = ?", args: [target] });
     if (!g.rows.length) return badRequest("Unknown group");
     column = "group_id";
+    const summed = await db.execute({
+      sql: `SELECT 1 FROM spending_budgets b JOIN spending_categories c ON c.id = b.category_id
+            WHERE c.group_id = ? LIMIT 1`,
+      args: [target],
+    });
+    if (summed.rows.length) {
+      return badRequest("This group's budget is the sum of its category budgets; change those instead");
+    }
   } else {
     const c = await resolveCategoryId(b.category_id);
     if (c == null || c === "invalid") return badRequest("Pick a group or category");

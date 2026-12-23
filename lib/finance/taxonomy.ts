@@ -49,17 +49,41 @@ export type SpendingBudget = {
   group_id: number | null;
   category_id: number | null;
   monthly_limit: number;
+  /** A group budget that is the sum of its categories' budgets. */
+  from_categories?: boolean;
 };
 
+/**
+ * Budgets as they apply. A group with any category budgets is budgeted at
+ * their sum (a category left blank counts as nothing); only a group with
+ * none uses the amount set for the group itself. A summed group with no
+ * stored row of its own gets id −group_id.
+ */
 export async function listSpendingBudgets(): Promise<SpendingBudget[]> {
   const db = await getDb();
-  const rs = await db.execute("SELECT * FROM spending_budgets ORDER BY id");
-  return rs.rows.map((r) => ({
+  const [rs, cats] = await Promise.all([
+    db.execute("SELECT * FROM spending_budgets ORDER BY id"),
+    db.execute("SELECT id, group_id FROM spending_categories"),
+  ]);
+  const rows: SpendingBudget[] = rs.rows.map((r) => ({
     id: Number(r.id),
     group_id: r.group_id == null ? null : Number(r.group_id),
     category_id: r.category_id == null ? null : Number(r.category_id),
     monthly_limit: Number(r.monthly_limit),
   }));
+  const groupOf = new Map(cats.rows.map((r) => [Number(r.id), Number(r.group_id)]));
+  const sums = new Map<number, number>();
+  for (const b of rows) {
+    const g = b.category_id != null ? groupOf.get(b.category_id) : undefined;
+    if (g != null) sums.set(g, (sums.get(g) ?? 0) + b.monthly_limit);
+  }
+  for (const [g, total] of sums) {
+    const limit = Math.round(total * 100) / 100;
+    const own = rows.find((b) => b.group_id === g);
+    if (own) Object.assign(own, { monthly_limit: limit, from_categories: true });
+    else rows.push({ id: -g, group_id: g, category_id: null, monthly_limit: limit, from_categories: true });
+  }
+  return rows;
 }
 
 /** A category id that exists, or null; `undefined` input means "not given". */

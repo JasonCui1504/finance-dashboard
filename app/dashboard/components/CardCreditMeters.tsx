@@ -1,6 +1,7 @@
+import { daysBetween, shortDay } from "../../../lib/finance/benefitWindow";
 import { fmtUSD } from "./format";
 
-type Card = { id: number; name: string };
+type Card = { id: number; name: string; anniversary?: string | null };
 type Benefit = {
   id: number;
   card_id: number;
@@ -8,7 +9,16 @@ type Benefit = {
   amount: number;
   period: "annual" | "monthly";
 };
-type Progress = { benefit_id: number; used: number; months_used: number };
+type Progress = {
+  benefit_id: number;
+  used: number;
+  months_used: number;
+  window_start: string;
+  window_end: string;
+  by_anniversary: boolean;
+  available: number;
+  months_counted: number;
+};
 
 // Meter states. The fill carries severity and every state also ships a word,
 // so the reading never depends on colour alone.
@@ -52,44 +62,48 @@ function CreditPie({ pct, fill, label }: { pct: number; fill: string; label: str
   );
 }
 
-function daysLeftInYear(year: string): number {
-  const end = Date.UTC(Number(year) + 1, 0, 1);
-  const now = Date.now();
-  return Math.max(0, Math.ceil((end - now) / 86_400_000));
-}
-
 export default function CardCreditMeters({
   cards,
   benefits,
   progress,
   year,
   untagged,
+  today,
 }: {
   cards: Card[];
   benefits: Benefit[];
   progress: Progress[];
   year: string;
   untagged: { total: number; count: number };
+  /** YYYY-MM-DD, local. */
+  today: string;
 }) {
-  const daysLeft = daysLeftInYear(year);
-  const now = new Date();
-  const monthsElapsed =
-    String(now.getFullYear()) === year ? now.getMonth() + 1 : 12;
+  const monthsElapsed = Number(today.slice(5, 7));
   const by = new Map(progress.map((p) => [p.benefit_id, p]));
+  const yearEnd = `${Number(today.slice(0, 4)) + 1}-01-01`;
 
   // An annual benefit's allowance is its full amount; a monthly one accrues,
-  // so by October you could have redeemed ten of twelve.
+  // so by October you could have redeemed ten of twelve (fewer when the
+  // card's statements only start partway through the year).
   const rows = benefits.map((b) => {
     const p = by.get(b.id);
     const used = p?.used ?? 0;
-    const allowance = b.period === "monthly" ? b.amount * monthsElapsed : b.amount;
+    const allowance = b.period === "monthly" ? (p?.available ?? b.amount * monthsElapsed) : b.amount;
     const pct = allowance > 0 ? Math.min(1, used / allowance) : 0;
     const left = Math.max(0, allowance - used);
     const complete = left < 0.01;
+    // Each credit's own reset: Jan 1, or the card's anniversary.
+    const resetOn = p?.window_end ?? yearEnd;
+    const daysLeft = Math.max(0, daysBetween(today, resetOn));
     // Unused money matters more as the window closes.
     const urgency = !complete && daysLeft <= 60 ? (daysLeft <= 30 ? "late" : "soon") : "open";
-    return { b, used, allowance, pct, left, complete, urgency, p };
+    return { b, used, allowance, pct, left, complete, urgency, p, resetOn, daysLeft };
   });
+  // The soonest reset that still has money on the table.
+  const nextReset = rows
+    .filter((r) => !r.complete)
+    .sort((a, b) => a.daysLeft - b.daysLeft)[0];
+  const anyAnniversary = rows.some((r) => r.p?.by_anniversary);
 
   const totalAllowance = rows.reduce((s, r) => s + r.allowance, 0);
   const totalUsed = rows.reduce((s, r) => s + r.used, 0);
@@ -111,18 +125,21 @@ export default function CardCreditMeters({
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline gap-x-3">
-        <p className="text-xs text-faint">Card credits · {year}</p>
+        <p className="text-xs text-faint">{anyAnniversary ? "This benefit year" : `Used in ${year}`}</p>
         <p className="text-xl font-medium text-accent">{fmtUSD(totalUsed)}</p>
         <p className="text-xs text-faint">
           of {fmtUSD(totalAllowance)} ·{" "}
           {totalLeft > 0.01 ? (
-            <span className={daysLeft <= 60 ? "text-[#c98500]" : undefined}>
+            <span className={nextReset && nextReset.daysLeft <= 60 ? "text-[#c98500]" : undefined}>
               {fmtUSD(totalLeft)} still unused
             </span>
           ) : (
             "all credits used"
-          )}{" "}
-          · {daysLeft} days left in the year
+          )}
+          {nextReset &&
+            (anyAnniversary
+              ? ` · next reset ${shortDay(nextReset.resetOn)}, ${nextReset.daysLeft} day${nextReset.daysLeft === 1 ? "" : "s"} away`
+              : ` · ${nextReset.daysLeft} days left in the year`)}
         </p>
       </div>
 
@@ -135,6 +152,7 @@ export default function CardCreditMeters({
               <p className="text-sm text-subtle">{card.name}</p>
               <p className="text-xs text-faint tabular-nums">
                 {fmtUSD(used, 0)} of {fmtUSD(allowance, 0)} used
+                {card.anniversary ? ` · anniversary ${shortDay(`2000-${card.anniversary}`)}` : ""}
               </p>
             </div>
             <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-6">
@@ -149,7 +167,7 @@ export default function CardCreditMeters({
                 const status = r.complete
                   ? "✓ used"
                   : r.b.period === "monthly"
-                    ? `${r.p?.months_used ?? 0} of ${monthsElapsed} mo`
+                    ? `${r.p?.months_used ?? 0} of ${r.p?.months_counted ?? monthsElapsed} mo`
                     : `${fmtUSD(r.left, 0)} left${r.urgency !== "open" ? " ⚠" : ""}`;
                 return (
                   <div key={r.b.id} className="flex flex-col items-center gap-1.5 text-center">
@@ -166,6 +184,12 @@ export default function CardCreditMeters({
                     <p className="text-xs" style={{ color: r.complete ? DONE : MUTED }}>
                       {status}
                     </p>
+                    {r.b.period === "annual" && (
+                      <p className="text-[11px] text-faint" title={r.p?.by_anniversary ? "Resets on the card anniversary" : "Resets Jan 1"}>
+                        resets {shortDay(r.resetOn)}
+                        {!r.complete && r.daysLeft <= 60 ? ` · ${r.daysLeft}d` : ""}
+                      </p>
+                    )}
                   </div>
                 );
               })}
