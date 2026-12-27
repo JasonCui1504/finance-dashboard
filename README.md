@@ -301,6 +301,36 @@ a cash flow, not a balance-sheet liability. Tables: `credit_cards`,
 (The older `budgets` table and `transactions.category` text column are kept: the
 text column mirrors the current category name.)
 
+### Budgets: monthly or off
+
+Manage → Categories → Budgets has a Monthly / Off choice per group
+(`spending_groups.budget_mode`). Off keeps the saved numbers but stops using
+them. All spending compares the selected period with that many full monthly
+budgets, rounding a partial month up: 24 days is 1 month, 45 days is 2.
+
+### Travel budget link
+
+Reads the shared travel budget app (`JasonCui1504/travel_budget`) into a local
+copy (`lib/finance/travel.ts`): when you click, and after the daily refresh. It
+only reads, and leaves out trips hidden in that app.
+
+- Dashboard → Spending → "Travel together": what you both spent, by person,
+  trip, category and month. Not added to any other total.
+- Manage → Spending → "Travel budget": matches your expenses there to card
+  charges by month and exact amount. Ones you confirm are flagged "travel
+  budget"; ones logged as "Dates" also move to the Dates category.
+
+To connect it, create a **read-only** token
+for the travel database (Turso dashboard, or `turso db tokens create <db>
+--read-only`) and add to `.env.local`:
+
+```
+TRAVEL_DATABASE_URL=libsql://…
+TRAVEL_DATABASE_AUTH_TOKEN=…
+```
+
+Then re-run `scripts/local/install.sh`.
+
 ## Bank-balance reminder
 
 Bank balances are entered manually (Manage → Accounts), so the dashboard shows

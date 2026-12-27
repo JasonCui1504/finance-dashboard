@@ -304,8 +304,8 @@ export async function buildBriefFacts(now = new Date()): Promise<{ facts: string
     categoryByMonth.filter((c) => c.month === thisMonth && c.category !== CARD_CREDITS).map((c) => [c.category, c.total])
   );
   for (const b of budgets) {
-    const spent = spentThisMonth.get(b.category) ?? 0;
     if (b.monthly_limit <= 0) continue;
+    const spent = spentThisMonth.get(b.category) ?? 0;
     const used = (spent / b.monthly_limit) * 100;
     const name = clean(b.category, 30);
     if (used >= 100) signals.push(`[warning] ${name} is over budget: ${usd(spent)} of ${usd(b.monthly_limit)}.`);

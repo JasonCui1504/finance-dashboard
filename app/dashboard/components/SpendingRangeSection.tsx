@@ -1,9 +1,11 @@
 import { getSpendingActivity, getSpendingByKind } from "../../../lib/finance/queries";
 import { getTaxonomy, listSpendingBudgets } from "../../../lib/finance/taxonomy";
+import { getTravelTogether } from "../../../lib/finance/travel";
 import SpendingBudgets from "./SpendingBudgets";
 import SpendingKinds from "./SpendingKinds";
 import SpendingRange from "./SpendingRange";
 import SpendingViews from "./SpendingViews";
+import TravelTogether from "./TravelTogether";
 
 /**
  * Server half of the spending card: loads the per-day activity, labels and
@@ -18,11 +20,12 @@ export default async function SpendingRangeSection({
   bills: { id: number; name: string }[];
   today: string;
 }) {
-  const [{ days, merchants, monthly }, taxonomy, budgets, kinds] = await Promise.all([
+  const [{ days, merchants, monthly }, taxonomy, budgets, kinds, travel] = await Promise.all([
     getSpendingActivity(),
     getTaxonomy(),
     listSpendingBudgets(),
     getSpendingByKind(),
+    getTravelTogether(),
   ]);
   const all = (
     <>
@@ -47,6 +50,7 @@ export default async function SpendingRangeSection({
     <SpendingViews
       all={all}
       kinds={<SpendingKinds {...kinds} />}
+      together={<TravelTogether data={travel} />}
       budgets={<SpendingBudgets days={days} monthly={monthly} taxonomy={taxonomy} budgets={budgets} today={today} />}
     />
   );

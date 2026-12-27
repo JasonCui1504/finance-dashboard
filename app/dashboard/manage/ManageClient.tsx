@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "../components/format";
 import CategorySelect, { useTaxonomy, type Taxonomy } from "./CategorySelect";
+import type { BudgetMode } from "../../../lib/finance/budgetMode";
 import { normalizeDescription } from "../../../lib/finance/categories";
 import { summarizeTax } from "../../../lib/finance/tax";
 import { CASH_TICKER } from "../../../lib/finance/prices";
 import StatementImport from "./StatementImport";
+import TravelMatches from "./TravelMatches";
 import HoldingsImport from "./HoldingsImport";
 
 type Account = {
@@ -86,12 +88,15 @@ type Transaction = {
   hidden: boolean;
   /** Lumpy spending (trips, annual fees, one-offs); everyday otherwise. */
   lumpy: boolean;
+  /** Also logged in the shared travel budget. */
+  in_travel_budget: boolean;
 };
 type Budget = {
   id: number;
   group_id: number | null;
   category_id: number | null;
   monthly_limit: number;
+  mode: BudgetMode;
   /** A group budget that is the sum of its categories' budgets. */
   from_categories?: boolean;
 };
@@ -107,7 +112,7 @@ type CardBenefit = {
   name: string;
   amount: number;
   period: "annual" | "monthly";
-  resets: "calendar" | "anniversary";
+  resets: "calendar" | "anniversary" | "half";
 };
 
 const TABS = [
@@ -2496,6 +2501,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
   const [filterCard, setFilterCard] = useState("");
   const [filterHidden, setFilterHidden] = useState<"exclude" | "include" | "only">("exclude");
   const [filterKind, setFilterKind] = useState<"" | "everyday" | "lumpy">("");
+  const [filterTravel, setFilterTravel] = useState(false);
   const [collapsedMonths, setCollapsedMonths] = useState<Set<string>>(new Set());
   const [selectedTx, setSelectedTx] = useState<Set<number>>(new Set());
   const [wipeConfirm, setWipeConfirm] = useState("");
@@ -2540,7 +2546,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     }
   }
 
-  async function setBenefitResets(b: CardBenefit, resets: "calendar" | "anniversary") {
+  async function setBenefitResets(b: CardBenefit, resets: CardBenefit["resets"]) {
     try {
       await api(`/api/finance/card-benefits/${b.id}`, {
         method: "PUT",
@@ -2667,6 +2673,17 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     reloadBenefits();
     reloadTx();
     touch();
+  }
+
+  async function unflagTravel(t: Transaction) {
+    if (!window.confirm(`Remove the travel budget flag from "${t.description}"? Its category stays as it is.`)) return;
+    try {
+      await api("/api/finance/travel", { method: "DELETE", body: JSON.stringify({ transaction_id: t.id }) });
+      reloadTx();
+      touch();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
   }
 
   async function setTxBenefit(id: number, benefitId: number | null) {
@@ -3014,6 +3031,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                   className={inputCls}
                 >
                   <option value="calendar">Jan 1 (calendar year)</option>
+                  <option value="half">Jan 1 and Jul 1 (half each)</option>
                   <option value="anniversary">Card anniversary</option>
                 </select>
               </Field>
@@ -3044,10 +3062,11 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                     <select
                       aria-label={`When ${b.name} resets`}
                       value={b.resets}
-                      onChange={(e) => setBenefitResets(b, e.target.value as "calendar" | "anniversary")}
+                      onChange={(e) => setBenefitResets(b, e.target.value as CardBenefit["resets"])}
                       className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
                     >
                       <option value="calendar">Jan 1</option>
+                      <option value="half">Jan 1 and Jul 1 ({fmtUSD(b.amount / 2)} each)</option>
                       <option value="anniversary">
                         {(() => {
                           const a = cards.find((c) => c.id === b.card_id)?.anniversary;
@@ -3094,6 +3113,17 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
             />
           </SectionBox>
 
+          <SectionBox title="Travel budget">
+            <TravelMatches
+              onApplied={(n) => {
+                note("ok", `Flagged ${n} charge${n === 1 ? "" : "s"}.`);
+                reloadTx();
+                touch();
+              }}
+              onError={(msg) => note("err", msg)}
+            />
+          </SectionBox>
+
           {/* Recent transactions */}
           {(() => {
             const q = txSearch.trim().toLowerCase();
@@ -3106,8 +3136,9 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                     : String(t.category_id) === filterCategory)) &&
                 (filterCard === "" || String(t.card_id) === filterCard) &&
                 (filterHidden === "include" ||
-                  (filterHidden === "only" ? t.hidden : !t.hidden)) &&
-                (filterKind === "" || (filterKind === "lumpy") === t.lumpy)
+                  filterTravel || (filterHidden === "only" ? t.hidden : !t.hidden)) &&
+                (filterKind === "" || (filterKind === "lumpy") === t.lumpy) &&
+                (!filterTravel || t.in_travel_budget)
             );
             const hiddenCount = transactions.filter((t) => t.hidden).length;
             const filterActive =
@@ -3115,7 +3146,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
               filterCategory !== "" ||
               filterCard !== "" ||
               filterHidden !== "exclude" ||
-              filterKind !== "";
+              filterKind !== "" ||
+              filterTravel;
             const filteredTotal = filtered.reduce((s, t) => s + t.amount, 0);
             const selectedShown = filtered.filter((t) => selectedTx.has(t.id));
             const allShownSelected =
@@ -3211,6 +3243,12 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                         <option value="everyday">Everyday only</option>
                         <option value="lumpy">Lumpy only</option>
                       </select>
+                      {(filterTravel || transactions.some((t) => t.in_travel_budget)) && (
+                        <label className="flex items-center gap-1.5 text-xs text-faint">
+                          <input type="checkbox" checked={filterTravel} onChange={(e) => setFilterTravel(e.target.checked)} />
+                          In travel budget
+                        </label>
+                      )}
                       {filterActive && (
                         <>
                           <button
@@ -3221,6 +3259,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                               setFilterCard("");
                               setFilterHidden("exclude");
                               setFilterKind("");
+                              setFilterTravel(false);
                             }}
                             className={linkBtnCls}
                           >
@@ -3331,6 +3370,17 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                           className="max-w-[240px] truncate p-2 text-subtle"
                           title={t.description}
                         >
+                          {t.in_travel_budget && (
+                            <button
+                              type="button"
+                              onClick={() => unflagTravel(t)}
+                              title="Also in the travel budget. Click to remove this flag."
+                              aria-label={`${t.description} is in the travel budget; remove flag`}
+                              className="mr-2 rounded border border-accent-dim bg-accent-dim/30 px-1.5 py-0.5 text-[11px] text-prose hover:border-accent"
+                            >
+                              travel budget
+                            </button>
+                          )}
                           {t.description}
                           {t.hidden && (
                             <span className="ml-2 text-xs text-faint">hidden</span>
@@ -4043,8 +4093,14 @@ function BudgetPlanner({
     run(() => api("/api/finance/budgets", { method: "POST", body: JSON.stringify({ ...target, monthly_limit: v }) }), "Budget saved.");
   }
 
+  const setMode = (id: number, budget_mode: BudgetMode) =>
+    run(
+      () => api(`/api/finance/category-groups/${id}`, { method: "PUT", body: JSON.stringify({ budget_mode }) }),
+      budget_mode === "off" ? "Budget turned off." : `Budgeted ${budget_mode}.`
+    );
+
   // A group with category budgets comes back already summed from them.
-  const planned = taxonomy.groups.reduce((s, g) => s + (groupBudget(g.id)?.monthly_limit ?? 0), 0);
+  const planned = taxonomy.groups.reduce((s, g) => s + (g.budget_mode === "off" ? 0 : (groupBudget(g.id)?.monthly_limit ?? 0)), 0);
   const typicalAll = taxonomy.categories.reduce((s, c) => s + typ(c.id), 0);
   const typLabel = (v: number) => (typical?.months.length ? (Math.abs(v) < 0.5 ? "—" : fmtUSD(v, 0)) : "");
 
@@ -4052,8 +4108,8 @@ function BudgetPlanner({
     <div className="flex flex-col gap-3">
       <p className="text-xs text-faint">
         Set one number for a group, or fill in its categories and the group becomes their total. Changes save when
-        you leave the box; clear a box to remove that budget. Budgets scale to whatever date range the dashboard
-        shows.
+        you leave the box; clear a box to remove that budget. Choose Off to stop
+        budgeting a group; its numbers are kept.
         {typical?.months.length
           ? ` "Typical" is the average of ${monthNames.join(", ")}, your latest complete month${monthNames.length === 1 ? "" : "s"}.`
           : ""}
@@ -4067,17 +4123,31 @@ function BudgetPlanner({
           const own = groupBudget(g.id);
           const summed = cats.some((c) => catBudget(c.id));
           const blank = cats.filter((c) => !catBudget(c.id)).map((c) => c.name);
+          const off = g.budget_mode === "off";
           const groupTypical = cats.reduce((t, c) => t + typ(c.id), 0);
           return (
             <Fragment key={g.id}>
               <span className="mt-2 rounded-l-md border-y border-l border-accent-dim bg-accent-dim/30 px-3 py-2 font-medium text-prose">
-                {g.name}
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {g.name}
+                  <select
+                    aria-label={`How ${g.name} is budgeted`}
+                    value={g.budget_mode}
+                    onChange={(e) => setMode(g.id, e.target.value as BudgetMode)}
+                    className="rounded border border-line bg-canvas px-1.5 py-0.5 text-xs font-normal text-prose outline-none focus:border-accent"
+                  >
+                    <option value="monthly">Monthly</option>
+                    <option value="off">Off</option>
+                  </select>
+                </span>
               </span>
               <span className="mt-2 border-y border-accent-dim bg-accent-dim/30 px-3 py-2 text-right tabular-nums text-subtle">
                 {typLabel(groupTypical)}
               </span>
               <span className="mt-2 rounded-r-md border-y border-r border-accent-dim bg-accent-dim/30 py-1 pr-2">
-                {summed ? (
+                {off ? (
+                  <span className="flex justify-end py-1.5 text-xs font-normal text-faint">no budget</span>
+                ) : summed ? (
                   <span
                     aria-label={`${g.name} monthly budget, the total of its categories`}
                     className="flex items-center justify-end gap-1 py-1 text-xs text-faint"
@@ -4092,11 +4162,12 @@ function BudgetPlanner({
                     key={`g${g.id}:${own?.monthly_limit ?? ""}`}
                     label={`${g.name} monthly budget`}
                     value={own?.monthly_limit ?? null}
+                    suffix="/mo"
                     onSave={(v) => save({ group_id: g.id }, own, v)}
                   />
                 )}
               </span>
-              {summed && (
+              {summed && !off && (
                 <span className="col-span-3 px-3 pt-1 text-xs text-faint">
                   Total of its categories.
                   {blank.length
@@ -4105,7 +4176,7 @@ function BudgetPlanner({
                   Clear them all to set one number for {g.name} instead.
                 </span>
               )}
-              {cats.map((c) => {
+              {!off && cats.map((c) => {
                 const b = catBudget(c.id);
                 return (
                   <Fragment key={c.id}>
@@ -4118,6 +4189,7 @@ function BudgetPlanner({
                         key={`c${c.id}:${b?.monthly_limit ?? ""}`}
                         label={`${c.name} monthly budget`}
                         value={b?.monthly_limit ?? null}
+                        suffix="/mo"
                         onSave={(v) => save({ category_id: c.id }, b, v)}
                       />
                     </span>
@@ -4542,7 +4614,7 @@ function CategoriesTab({ note, touch }: TabProps) {
 
       {/* Budgets */}
       <SectionBox
-        title="Monthly budgets"
+        title="Budgets"
         extra={<span className="text-xs text-faint">by group, with any category inside it</span>}
       >
         <BudgetPlanner taxonomy={taxonomy} budgets={budgets} run={run} />

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { badRequest, requireSession } from "../../../../lib/finance/api";
+import { isBenefitResets } from "../../../../lib/finance/benefitWindow";
 import { getDb } from "../../../../lib/finance/db";
 import { listCardBenefits } from "../../../../lib/finance/queries";
 
@@ -21,7 +22,7 @@ export async function POST(request: NextRequest) {
   const amount = Number(b.amount);
   const period = String(b.period ?? "annual");
   const resets = String(b.resets ?? "calendar");
-  if (resets !== "calendar" && resets !== "anniversary") return badRequest("resets must be calendar or anniversary");
+  if (!isBenefitResets(resets)) return badRequest("resets must be calendar, half or anniversary");
 
   if (!Number.isInteger(cardId) || cardId <= 0) return badRequest("card_id is required");
   if (!name) return badRequest("Name is required");

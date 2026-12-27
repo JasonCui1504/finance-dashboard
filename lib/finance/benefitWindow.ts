@@ -4,10 +4,19 @@
  *
  * - Annual credits reset either on Jan 1 ("calendar") or on the card's
  *   anniversary ("anniversary", the card's MM-DD; Jan 1 until one is set).
+ *   A "half" credit is issued in two equal parts, Jan-Jun and Jul-Dec, each
+ *   lost if unused by the end of its half; its amount is the full year's.
  * - Monthly credits accrue through the calendar year, one allowance a month.
+ *
+ * Tracking starts at the first recorded net worth (`trackedFrom`): halves and
+ * months that ended before it don't count, the one it falls in counts whole.
+ * From the next Jan 1 every credit has its full year again.
  */
 
-export type BenefitResets = "calendar" | "anniversary";
+export type BenefitResets = "calendar" | "anniversary" | "half";
+
+export const isBenefitResets = (v: string): v is BenefitResets =>
+  v === "calendar" || v === "anniversary" || v === "half";
 
 /** "MM-DD" from "MM-DD" or "YYYY-MM-DD"; null to clear; undefined if invalid. */
 export function parseAnniversary(v: unknown): string | null | undefined {
@@ -38,7 +47,8 @@ function onYear(year: number, mmdd: string): string {
 export function benefitWindow(
   b: { period: "annual" | "monthly"; resets: BenefitResets },
   anniversary: string | null,
-  asOf: string
+  asOf: string,
+  trackedFrom: string | null = null
 ): { start: string; end: string; byAnniversary: boolean } {
   const year = Number(asOf.slice(0, 4));
   if (b.period === "annual" && b.resets === "anniversary" && anniversary) {
@@ -47,7 +57,51 @@ export function benefitWindow(
     const end = onYear(Number(start.slice(0, 4)) + 1, anniversary);
     return { start, end, byAnniversary: true };
   }
-  return { start: `${year}-01-01`, end: `${year + 1}-01-01`, byAnniversary: false };
+  // Later than asOf (a report on an older period) says nothing about it.
+  const tracked = trackedFrom && trackedFrom <= asOf && trackedFrom.startsWith(`${year}-`) ? trackedFrom : null;
+  let start = `${year}-01-01`;
+  if (tracked && b.period === "monthly") start = `${tracked.slice(0, 7)}-01`;
+  else if (tracked && b.resets === "half" && tracked >= `${year}-07-01`) start = `${year}-07-01`;
+  return { start, end: `${year + 1}-01-01`, byAnniversary: false };
+}
+
+/**
+ * A twice-a-year credit of `amount` a year, as of `asOf`. `start` is its
+ * window's first day: Jul 1 when tracking began in the second half.
+ */
+export function halfYearStanding(
+  amount: number,
+  credits: { date: string; amount: number }[],
+  asOf: string,
+  start: string
+): {
+  available: number;
+  used: number;
+  /** Unused from a half that's over, so no longer redeemable. */
+  expired: number;
+  /** The second half's amount while it isn't open yet. */
+  upcoming: number;
+  /** When what's unused now is lost (exclusive). */
+  deadline: string;
+} {
+  const year = asOf.slice(0, 4);
+  const jul = `${year}-07-01`;
+  const end = `${Number(year) + 1}-01-01`;
+  const half = amount / 2;
+  const usedIn = (from: string, to: string) =>
+    Math.max(0, -credits.filter((c) => c.date >= from && c.date < to).reduce((s, c) => s + c.amount, 0));
+  const second = usedIn(jul, end);
+  if (start >= jul) return { available: half, used: second, expired: 0, upcoming: 0, deadline: end };
+  const first = usedIn(start, jul);
+  const firstLeft = Math.max(0, half - first);
+  const inFirst = asOf < jul;
+  return {
+    available: amount,
+    used: first + second,
+    expired: inFirst ? 0 : firstLeft,
+    upcoming: inFirst ? half : 0,
+    deadline: inFirst && firstLeft >= 0.01 ? jul : end,
+  };
 }
 
 /** Whole days from `from` to `to` (YYYY-MM-DD). */
@@ -72,9 +126,10 @@ export type BenefitMonth = {
    * - missed: a past month with nothing credited
    * - current: this month, still open
    * - no_data: a past month with no imported transactions on the card, so unknown
+   * - untracked: before tracking began, so not counted
    * - future: later this year
    */
-  status: "used" | "partial" | "missed" | "current" | "no_data" | "future";
+  status: "used" | "partial" | "missed" | "current" | "no_data" | "untracked" | "future";
 };
 
 /**
@@ -82,13 +137,15 @@ export type BenefitMonth = {
  * `amount`. `imported` (YYYY-MM months with any transaction on the card)
  * keeps months with no statement from reading as missed; null (nothing
  * imported for the card at all) counts every month. `available` is the
- * allowance of the counted months through this one.
+ * allowance of the counted months through this one. Months before `start`
+ * (YYYY-MM-DD) aren't counted.
  */
 export function monthlyLedger(
   amount: number,
   credits: { date: string; amount: number }[],
   asOf: string,
-  imported: ReadonlySet<string> | null
+  imported: ReadonlySet<string> | null,
+  start: string | null = null
 ): { months: BenefitMonth[]; available: number; counted: number } {
   const year = asOf.slice(0, 4);
   const current = asOf.slice(0, 7);
@@ -105,11 +162,12 @@ export function monthlyLedger(
     const used = Math.max(0, -(net.get(month) ?? 0));
     let status: BenefitMonth["status"];
     if (month > current) status = "future";
+    else if (start && month < start.slice(0, 7)) status = "untracked";
     else if (month < current && imported && !imported.has(month) && used === 0) status = "no_data";
     else if (used >= amount - 0.005) status = "used";
     else if (month === current) status = "current";
     else status = used > 0 ? "partial" : "missed";
-    if (status !== "future" && status !== "no_data") counted += 1;
+    if (status !== "future" && status !== "no_data" && status !== "untracked") counted += 1;
     months.push({ month, used, status });
   }
   return { months, available: amount * counted, counted };

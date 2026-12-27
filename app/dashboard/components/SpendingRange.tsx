@@ -15,7 +15,6 @@ import SpendingRangeChart, {
 // The chart's hatch for bills and monthly totals, as a CSS fill.
 const FIXED_FILL = `repeating-linear-gradient(45deg, ${FIXED_COLOR} 0 2px, ${FIXED_COLOR}38 2px 5px)`;
 
-const DAYS_PER_MONTH = 365.25 / 12;
 
 type CardRef = { id: number; name: string; issuer: string };
 type BillRef = { id: number; name: string };
@@ -40,6 +39,10 @@ export type Taxonomy = {
   categories: { id: number; group_id: number; name: string }[];
 };
 export type Budget = { group_id: number | null; category_id: number | null; monthly_limit: number };
+
+/** The first date with any spending on record, or null. `days` is oldest first. */
+const firstRecordOf = (days: Day[], monthly: Monthly[]): string | null =>
+  [days[0]?.date, ...monthly.map((m) => `${m.month}-01`)].filter((d): d is string => !!d).sort()[0] ?? null;
 
 // Category keys within a window: a category id, or one of the buckets that
 // aren't categories — card credits, uncategorized, a card's manual total.
@@ -309,9 +312,7 @@ export default function SpendingRange({
 
   // Only compare when the data reaches back to the start of the earlier
   // window — otherwise it reads as a huge jump that's really missing data.
-  const earliest = [days[0]?.date, ...monthly.map((m) => `${m.month}-01`)]
-    .filter((d): d is string => !!d)
-    .sort()[0];
+  const earliest = firstRecordOf(days, monthly);
   const comparable = earliest != null && earliest <= prevFrom;
   const net = cur.spent + cur.fixed + cur.returned;
   const netCmp = curCmp.spent + curCmp.fixed + curCmp.returned;
@@ -343,8 +344,16 @@ export default function SpendingRange({
           : `prior ${len} days`;
 
   const credits = cur.byCategory.get(CREDITS) ?? 0;
-  // Monthly budgets scaled to the window's length.
-  const scale = (limit: number) => Math.round(((limit * len) / DAYS_PER_MONTH) * 100) / 100;
+  // Budgets always count in full months. A period that isn't whole calendar
+  // months rounds up (24 days is 1 month, 45 days is 2), with up to 31 days
+  // to a month so 30 days is 1 and 90 days is 3. Year to date counts the month
+  // in progress, and in the year spending records begin, starts at their
+  // first month.
+  const ytdFirst = preset === "ytd" && earliest != null && earliest > from && earliest <= to ? earliest : from;
+  const budgetMonths =
+    preset === "ytd" ? Number(to.slice(5, 7)) - Number(ytdFirst.slice(5, 7)) + 1 : months > 0 ? months : Math.ceil(len / 31);
+  const roundedUp = preset !== "ytd" && months === 0 && len < budgetMonths * 30;
+  const scale = (limit: number) => Math.round(limit * budgetMonths * 100) / 100;
   const groupBudget = new Map(budgets.filter((b) => b.group_id != null).map((b) => [b.group_id!, scale(b.monthly_limit)]));
   const catBudget = new Map(
     budgets.filter((b) => b.category_id != null).map((b) => [b.category_id!, scale(b.monthly_limit)])
@@ -586,9 +595,17 @@ export default function SpendingRange({
           />
           <div>
             <p className="mb-2 text-xs text-faint">
-              Net of returns
-              {budgets.length > 0 ? ` · vs budget scaled to ${len} days` : ""}
-              {comparable ? ` · % vs ${prevLabel}${spreadNote}` : ""}
+              Spent after returns
+              {budgets.length > 0
+                ? `${budgetMonths === 1 ? " / monthly budget" : ` / budget for ${budgetMonths} months`}${
+                    ytdFirst.slice(0, 7) > from.slice(0, 7)
+                      ? ` (since ${toDate(ytdFirst).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" })}, when records start)`
+                      : roundedUp
+                        ? ` (${len} ${len === 1 ? "day" : "days"}, rounded up to ${budgetMonths === 1 ? "a full month" : "full months"})`
+                        : ""
+                  }`
+                : ""}
+              {comparable ? ` · % is the change from ${prevLabel}${spreadNote}` : ""}
             </p>
             <GroupBreakdown
               groups={credits !== 0 ? [...groupRows, creditsRow] : groupRows}

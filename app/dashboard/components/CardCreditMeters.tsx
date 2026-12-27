@@ -18,6 +18,10 @@ type Progress = {
   by_anniversary: boolean;
   available: number;
   months_counted: number;
+  expired: number;
+  upcoming: number;
+  deadline: string;
+  tracked_from: string | null;
 };
 
 // Meter states. The fill carries severity and every state also ships a word,
@@ -29,6 +33,8 @@ const LATE = "#e66767";
 const TRACK = "#243028";
 const MUTED = "#8aa498";
 const PIE = 60;
+
+const dayBefore = (iso: string) => new Date(Date.parse(iso + "T00:00:00Z") - 86_400_000).toISOString().slice(0, 10);
 
 /** A small filled pie: the used share as a wedge from 12 o'clock over a track. */
 function CreditPie({ pct, fill, label }: { pct: number; fill: string; label: string }) {
@@ -84,30 +90,37 @@ export default function CardCreditMeters({
 
   // An annual benefit's allowance is its full amount; a monthly one accrues,
   // so by October you could have redeemed ten of twelve (fewer when the
-  // card's statements only start partway through the year).
+  // card's statements only start partway through the year). A twice-a-year
+  // one counts a single half in the year tracking began, if that was after June.
   const rows = benefits.map((b) => {
     const p = by.get(b.id);
     const used = p?.used ?? 0;
-    const allowance = b.period === "monthly" ? (p?.available ?? b.amount * monthsElapsed) : b.amount;
+    const allowance = p?.available ?? (b.period === "monthly" ? b.amount * monthsElapsed : b.amount);
     const pct = allowance > 0 ? Math.min(1, used / allowance) : 0;
-    const left = Math.max(0, allowance - used);
+    // A finished half's unused part is gone, so it isn't left to use.
+    const expired = p?.expired ?? 0;
+    const left = Math.max(0, allowance - used - expired);
     const complete = left < 0.01;
-    // Each credit's own reset: Jan 1, or the card's anniversary.
-    const resetOn = p?.window_end ?? yearEnd;
+    // When what's left is lost: Jan 1, the card's anniversary, or Jul 1 for
+    // the first half of a twice-a-year credit.
+    const resetOn = p?.deadline ?? yearEnd;
     const daysLeft = Math.max(0, daysBetween(today, resetOn));
     // Unused money matters more as the window closes.
     const urgency = !complete && daysLeft <= 60 ? (daysLeft <= 30 ? "late" : "soon") : "open";
-    return { b, used, allowance, pct, left, complete, urgency, p, resetOn, daysLeft };
+    return { b, used, allowance, pct, left, expired, complete, urgency, p, resetOn, daysLeft };
   });
   // The soonest reset that still has money on the table.
   const nextReset = rows
     .filter((r) => !r.complete)
     .sort((a, b) => a.daysLeft - b.daysLeft)[0];
   const anyAnniversary = rows.some((r) => r.p?.by_anniversary);
+  // Only in the year tracking began; every later year counts in full.
+  const trackedFrom = progress[0]?.tracked_from ?? null;
+  const partialYear = trackedFrom != null && trackedFrom.startsWith(today.slice(0, 4)) && trackedFrom >= `${today.slice(0, 4)}-02-01`;
 
   const totalAllowance = rows.reduce((s, r) => s + r.allowance, 0);
   const totalUsed = rows.reduce((s, r) => s + r.used, 0);
-  const totalLeft = Math.max(0, totalAllowance - totalUsed);
+  const totalLeft = Math.max(0, totalAllowance - totalUsed - rows.reduce((s, r) => s + r.expired, 0));
 
   if (benefits.length === 0) {
     return (
@@ -137,10 +150,16 @@ export default function CardCreditMeters({
             "all credits used"
           )}
           {nextReset &&
-            (anyAnniversary
+            (anyAnniversary || nextReset.resetOn !== yearEnd
               ? ` · next reset ${shortDay(nextReset.resetOn)}, ${nextReset.daysLeft} day${nextReset.daysLeft === 1 ? "" : "s"} away`
               : ` · ${nextReset.daysLeft} days left in the year`)}
         </p>
+        {partialYear && (
+          <p className="w-full text-[11px] text-faint">
+            Counted from your first recorded net worth ({shortDay(trackedFrom)}): credits split by half-year or month
+            leave out the ones that ended before then. Full amounts from Jan 1.
+          </p>
+        )}
       </div>
 
       {byCard.map(({ card, rows: cardRows }) => {
@@ -157,18 +176,22 @@ export default function CardCreditMeters({
             </div>
             <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-6">
               {cardRows.map((r) => {
-                const fill = r.complete
+                const fill = r.complete && r.expired < 0.01
                   ? DONE
                   : r.urgency === "late"
                     ? LATE
                     : r.urgency === "soon"
                       ? AT_RISK
                       : OPEN;
-                const status = r.complete
-                  ? "✓ used"
-                  : r.b.period === "monthly"
-                    ? `${r.p?.months_used ?? 0} of ${r.p?.months_counted ?? monthsElapsed} mo`
-                    : `${fmtUSD(r.left, 0)} left${r.urgency !== "open" ? " ⚠" : ""}`;
+                // Nothing left, but some of it lapsed rather than got used.
+                const lapsed = r.complete && r.expired >= 0.01;
+                const status = lapsed
+                  ? `${fmtUSD(r.expired, 0)} expired`
+                  : r.complete
+                    ? "✓ used"
+                    : r.b.period === "monthly"
+                      ? `${r.p?.months_used ?? 0} of ${r.p?.months_counted ?? monthsElapsed} mo`
+                      : `${fmtUSD(r.left, 0)} left${r.urgency !== "open" ? " ⚠" : ""}`;
                 return (
                   <div key={r.b.id} className="flex flex-col items-center gap-1.5 text-center">
                     <CreditPie
@@ -181,12 +204,16 @@ export default function CardCreditMeters({
                       {fmtUSD(r.used, 0)} / {fmtUSD(r.allowance, 0)}
                       {r.b.period === "monthly" ? " so far" : ""}
                     </p>
-                    <p className="text-xs" style={{ color: r.complete ? DONE : MUTED }}>
+                    <p className="text-xs" style={{ color: r.complete && !lapsed ? DONE : MUTED }}>
                       {status}
                     </p>
                     {r.b.period === "annual" && (
                       <p className="text-[11px] text-faint" title={r.p?.by_anniversary ? "Resets on the card anniversary" : "Resets Jan 1"}>
-                        resets {shortDay(r.resetOn)}
+                        {r.p && r.p.deadline < r.p.window_end
+                          ? `${fmtUSD(r.left - r.p.upcoming, 0)} expires ${shortDay(dayBefore(r.resetOn))}`
+                          : r.p && r.p.upcoming > 0
+                            ? `${fmtUSD(r.p.upcoming, 0)} opens Jul 1`
+                            : `resets ${shortDay(r.resetOn)}`}
                         {!r.complete && r.daysLeft <= 60 ? ` · ${r.daysLeft}d` : ""}
                       </p>
                     )}

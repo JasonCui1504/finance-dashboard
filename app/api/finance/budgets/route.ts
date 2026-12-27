@@ -6,7 +6,7 @@ import { listSpendingBudgets, resolveCategoryId } from "../../../../lib/finance/
 export async function GET(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
-  return Response.json(await listSpendingBudgets());
+  return Response.json(await listSpendingBudgets(true));
 }
 
 // Upsert a monthly limit for a whole group ({ group_id }) or one category
