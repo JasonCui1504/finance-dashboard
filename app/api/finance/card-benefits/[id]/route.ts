@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../../lib/finance/api";
+import { isBenefitResets } from "../../../../../lib/finance/benefitWindow";
 import { getDb } from "../../../../../lib/finance/db";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -21,8 +22,8 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   if (!PERIODS.has(period)) return badRequest("Period must be annual or monthly");
   // Absent leaves it as is.
   const resets = b.resets == null ? null : String(b.resets);
-  if (resets != null && resets !== "calendar" && resets !== "anniversary") {
-    return badRequest("resets must be calendar or anniversary");
+  if (resets != null && !isBenefitResets(resets)) {
+    return badRequest("resets must be calendar, half or anniversary");
   }
 
   const db = await getDb();

@@ -1,3 +1,4 @@
+import { isBudgetMode, type BudgetMode } from "./budgetMode";
 import { categorizeSlug } from "./categories";
 import { getDb } from "./db";
 
@@ -7,6 +8,7 @@ export type SpendingGroup = {
   slug: string | null;
   name: string;
   sort_order: number;
+  budget_mode: BudgetMode;
 };
 
 export type SpendingCategory = {
@@ -33,6 +35,7 @@ export async function getTaxonomy(): Promise<Taxonomy> {
       slug: r.slug == null ? null : String(r.slug),
       name: String(r.name),
       sort_order: Number(r.sort_order),
+      budget_mode: isBudgetMode(String(r.budget_mode)) ? (String(r.budget_mode) as BudgetMode) : "monthly",
     })),
     categories: c.rows.map((r) => ({
       id: Number(r.id),
@@ -49,6 +52,7 @@ export type SpendingBudget = {
   group_id: number | null;
   category_id: number | null;
   monthly_limit: number;
+  mode: BudgetMode;
   /** A group budget that is the sum of its categories' budgets. */
   from_categories?: boolean;
 };
@@ -57,21 +61,25 @@ export type SpendingBudget = {
  * Budgets as they apply. A group with any category budgets is budgeted at
  * their sum (a category left blank counts as nothing); only a group with
  * none uses the amount set for the group itself. A summed group with no
- * stored row of its own gets id −group_id.
+ * stored row of its own gets id −group_id. Groups whose budget is turned off
+ * are left out unless `includeOff`.
  */
-export async function listSpendingBudgets(): Promise<SpendingBudget[]> {
+export async function listSpendingBudgets(includeOff = false): Promise<SpendingBudget[]> {
   const db = await getDb();
-  const [rs, cats] = await Promise.all([
+  const [rs, cats, groups] = await Promise.all([
     db.execute("SELECT * FROM spending_budgets ORDER BY id"),
     db.execute("SELECT id, group_id FROM spending_categories"),
+    db.execute("SELECT id, budget_mode FROM spending_groups"),
   ]);
+  const groupOf = new Map(cats.rows.map((r) => [Number(r.id), Number(r.group_id)]));
+  const modeOf = new Map(groups.rows.map((r) => [Number(r.id), String(r.budget_mode) as BudgetMode]));
   const rows: SpendingBudget[] = rs.rows.map((r) => ({
     id: Number(r.id),
     group_id: r.group_id == null ? null : Number(r.group_id),
     category_id: r.category_id == null ? null : Number(r.category_id),
     monthly_limit: Number(r.monthly_limit),
+    mode: modeOf.get(r.group_id == null ? (groupOf.get(Number(r.category_id)) ?? -1) : Number(r.group_id)) ?? "monthly",
   }));
-  const groupOf = new Map(cats.rows.map((r) => [Number(r.id), Number(r.group_id)]));
   const sums = new Map<number, number>();
   for (const b of rows) {
     const g = b.category_id != null ? groupOf.get(b.category_id) : undefined;
@@ -81,9 +89,9 @@ export async function listSpendingBudgets(): Promise<SpendingBudget[]> {
     const limit = Math.round(total * 100) / 100;
     const own = rows.find((b) => b.group_id === g);
     if (own) Object.assign(own, { monthly_limit: limit, from_categories: true });
-    else rows.push({ id: -g, group_id: g, category_id: null, monthly_limit: limit, from_categories: true });
+    else rows.push({ id: -g, group_id: g, category_id: null, monthly_limit: limit, mode: modeOf.get(g) ?? "monthly", from_categories: true });
   }
-  return rows;
+  return includeOff ? rows : rows.filter((b) => b.mode !== "off");
 }
 
 /** A category id that exists, or null; `undefined` input means "not given". */

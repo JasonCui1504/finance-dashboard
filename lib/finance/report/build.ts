@@ -371,8 +371,6 @@ function categoryTotals(c: Ctx): [string, number][] {
 
 /** Each benefit's standing in the benefit year containing the period's end. */
 function benefitStanding(c: Ctx) {
-  const year = c.to.slice(0, 4);
-  const monthsElapsed = year === c.thisMonth.slice(0, 4) ? Number(c.thisMonth.slice(5, 7)) : 12;
   const progress = new Map(c.benefitProgress.map((p) => [p.benefit_id, p]));
   return [...c.d.benefits]
     .sort(
@@ -382,7 +380,7 @@ function benefitStanding(c: Ctx) {
     )
     .map((b) => {
       const p = progress.get(b.id);
-      const allowance = b.period === "monthly" ? b.amount * monthsElapsed : b.amount;
+      const allowance = p?.available ?? b.amount;
       const used = p?.used ?? 0;
       return {
         id: b.id,
@@ -391,8 +389,8 @@ function benefitStanding(c: Ctx) {
         monthly: b.period === "monthly",
         allowance,
         used,
-        left: Math.max(0, allowance - used),
-        resets: b.period === "monthly" ? "monthly" : p ? resetLabel(p.window_end) : "Jan 1",
+        left: Math.max(0, allowance - used - (p?.expired ?? 0)),
+        resets: b.period === "monthly" ? "monthly" : p ? resetLabel(p.deadline) : "Jan 1",
       };
     });
 }
@@ -1305,10 +1303,11 @@ const budgets: Render = (c, num, title) => {
     const rows: Row[] = list.map((b) => {
       const per = months.map((m) => sum(b.cats.map((k) => byCat.get(k)?.get(m) ?? 0)));
       const all = c.months.map((m) => sum(b.cats.map((k) => byCat.get(k)?.get(m) ?? 0)));
-      const over = all.filter((v) => v > b.limit + 0.005).length;
+      const isOver = (v: number) => v > b.limit + 0.005;
+      const over = all.filter(isOver).length;
       return {
         cells: [b.name, usd0(b.limit), ...per.map(cell0), cell0(sum(all) / c.months.length), `${over} mo`],
-        colors: [, , ...per.map((v) => (v > b.limit + 0.005 ? RED : undefined)), , over ? RED : undefined],
+        colors: [, , ...per.map((v) => (isOver(v) ? RED : undefined)), , over ? RED : undefined],
       };
     });
     doc.table({ columns: cols, rows, empty: "No budgets set." });
@@ -1518,9 +1517,7 @@ const cardBenefits: Render = (c, num, title) => {
   const anyAnniversary = c.benefitProgress.some((p) => p.by_anniversary);
   const asOfLabel = c.to >= c.thisMonth ? shortDate(c.today) : `the end of ${monthLabel(c.to, "long")}`;
   doc.section(num, title, anyAnniversary ? `Benefit years as of ${asOfLabel}` : `Calendar year ${year}`);
-  const progress = new Map<number, { used: number; months_used: number; window_end: string }>();
-  for (const p of c.benefitProgress) progress.set(p.benefit_id, p);
-  const monthsElapsed = year === c.thisMonth.slice(0, 4) ? Number(c.thisMonth.slice(5, 7)) : 12;
+  const progress = new Map(c.benefitProgress.map((p) => [p.benefit_id, p]));
   const cardName = c.cardName;
   const list = [...d.benefits].sort(
     (a, b) => (cardName.get(a.card_id) ?? "").localeCompare(cardName.get(b.card_id) ?? "") || (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id
@@ -1528,26 +1525,28 @@ const cardBenefits: Render = (c, num, title) => {
   const rows: Row[] = list.map((b) => {
     const p = progress.get(b.id);
     const used = p?.used ?? 0;
-    const allowance = b.period === "monthly" ? b.amount * monthsElapsed : b.amount;
+    const allowance = p?.available ?? b.amount;
+    const left = Math.max(0, allowance - used - (p?.expired ?? 0));
     const yearValue = b.period === "monthly" ? b.amount * 12 : b.amount;
     return {
       cells: [
         cardName.get(b.card_id) ?? DASH, b.name, usd(b.amount), b.period === "monthly" ? "Monthly" : "Annual",
-        b.period === "monthly" ? "Monthly" : p ? resetLabel(p.window_end) : "Jan 1",
-        usd(yearValue), usd(allowance), usd(used), usd(Math.max(0, allowance - used)),
+        b.period === "monthly" ? "Monthly" : p ? resetLabel(p.deadline) : "Jan 1",
+        usd(yearValue), usd(allowance), usd(used), usd(left),
         allowance > 0 ? pct(Math.min(100, (used / allowance) * 100), 0) : DASH,
-        b.period === "monthly" ? `${p?.months_used ?? 0} of ${monthsElapsed}` : DASH,
+        b.period === "monthly" ? `${p?.months_used ?? 0} of ${p?.months_counted ?? 0}` : DASH,
       ],
-      colors: [, , , , , , , , allowance - used > 0.01 ? RED : undefined],
+      colors: [, , , , , , , , left > 0.01 ? RED : undefined],
     };
   });
   if (list.length) {
-    const allow = sum(list.map((b) => (b.period === "monthly" ? b.amount * monthsElapsed : b.amount)));
+    const allow = sum(list.map((b) => progress.get(b.id)?.available ?? b.amount));
+    const expired = sum(list.map((b) => progress.get(b.id)?.expired ?? 0));
     const used = sum(list.map((b) => progress.get(b.id)?.used ?? 0));
     rows.push({
       cells: [
         "All benefits", "", "", "", "", usd(sum(list.map((b) => (b.period === "monthly" ? b.amount * 12 : b.amount)))),
-        usd(allow), usd(used), usd(Math.max(0, allow - used)), allow > 0 ? pct((used / allow) * 100, 0) : DASH, "",
+        usd(allow), usd(used), usd(Math.max(0, allow - used - expired)), allow > 0 ? pct((used / allow) * 100, 0) : DASH, "",
       ],
       style: "total",
     });

@@ -417,7 +417,7 @@ export async function buildFinanceContext(now = new Date()): Promise<string> {
     out.push("\n## Card benefits used in their current benefit year (used / amount per period)");
     for (const b of benefits) {
       const w = windowOf.get(b.id);
-      const span = w ? ` · counted ${w.window_start} to ${w.window_end} (resets ${w.by_anniversary ? "on the card anniversary" : "Jan 1"})` : "";
+      const span = w ? ` · counted ${w.window_start} to ${w.window_end} (resets ${w.by_anniversary ? "on the card anniversary" : "Jan 1"}; ${usd(w.available)} available in that time, ${usd(Math.max(0, w.available - w.used - w.expired))} left${b.resets === "half" ? "; issued as half in Jan-Jun and half in Jul-Dec" : ""})` : "";
       out.push(
         `- ${cardName.get(b.card_id) ?? "Card"} — ${clean(b.name)}: ${usd(used.get(b.id) ?? 0)} / ${usd(b.amount)} ${b.period}${span}`
       );

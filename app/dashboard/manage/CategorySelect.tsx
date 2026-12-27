@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-export type TaxonomyGroup = { id: number; slug: string | null; name: string };
+export type TaxonomyGroup = { id: number; slug: string | null; name: string; budget_mode: "monthly" | "off" };
 export type TaxonomyCategory = { id: number; group_id: number; slug: string | null; name: string };
 export type Taxonomy = { groups: TaxonomyGroup[]; categories: TaxonomyCategory[] };
 

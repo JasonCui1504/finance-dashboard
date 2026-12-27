@@ -59,12 +59,16 @@ function MonthCell({ m, amount, today }: { m: BenefitMonth; amount: number; toda
       mark = "–";
       label = `${name}: no statement imported`;
       break;
+    case "untracked":
+      mark = "";
+      label = `${name}: before tracking began`;
+      break;
     default:
       mark = "";
       label = `${name}: not yet`;
   }
   const missed = m.status === "missed";
-  const dim = m.status === "future" || m.status === "no_data";
+  const dim = m.status === "future" || m.status === "no_data" || m.status === "untracked";
   return (
     <div className="flex flex-col items-center gap-1" title={label}>
       <div

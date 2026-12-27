@@ -175,6 +175,27 @@ const SCHEMA = [
     monthly_limit REAL NOT NULL,
     CHECK ((group_id IS NULL) != (category_id IS NULL))
   )`,
+  // The last copy of the travel budget app's people and expenses, by their ids
+  // there, and the card charge each expense turned out to be (lib/finance/travel.ts).
+  `CREATE TABLE IF NOT EXISTS travel_people (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    sort INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS travel_expenses (
+    id INTEGER PRIMARY KEY,
+    person_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    category TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    amount REAL NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    trip TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS travel_links (
+    expense_id INTEGER PRIMARY KEY,
+    transaction_id INTEGER NOT NULL UNIQUE
+  )`,
   // What each bill actually came to in a given month (one entry per bill per month).
   `CREATE TABLE IF NOT EXISTS bill_payments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -422,8 +443,11 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
     // when anniversary-year credits reset.
     ["credit_cards", "due_day", "INTEGER"],
     ["credit_cards", "anniversary", "TEXT"],
-    // When an annual credit resets: 'calendar' (Jan 1) or 'anniversary'.
+    // When an annual credit resets: 'calendar' (Jan 1), 'anniversary',
+    // or 'half' (Jan 1, issued in two halves: Jan-Jun and Jul-Dec).
     ["card_benefits", "resets", "TEXT NOT NULL DEFAULT 'calendar'"],
+    // 'monthly' or 'off' (lib/finance/budgetMode.ts).
+    ["spending_groups", "budget_mode", "TEXT NOT NULL DEFAULT 'monthly'"],
     // Day of the month a bill is due, for the upcoming-cash calendar.
     ["bills", "due_day", "INTEGER"],
   ];
@@ -432,6 +456,8 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
       await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+  // Yearly budgets were dropped; their limits were already stored per month.
+  await client.execute("UPDATE spending_groups SET budget_mode = 'monthly' WHERE budget_mode = 'yearly'");
   // Rows marked lumpy before the threshold existed were marked by hand.
   await client.execute("UPDATE transactions SET lumpy_set = 1 WHERE lumpy = 1 AND lumpy_set = 0");
 

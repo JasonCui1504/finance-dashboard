@@ -44,13 +44,17 @@ function Trend({ total, prev, label }: { total: number; prev: number | null; lab
   );
 }
 
+/** Any spending against a $0 budget is over it. */
+const isOver = (total: number, budget: number | null) => budget != null && total > budget + 0.005;
+
 function Bar({ total, budget, max, color }: { total: number; budget: number | null; max: number; color: string }) {
-  const over = budget != null && budget > 0 && total > budget;
+  const over = isOver(total, budget);
   const denom = budget != null && budget > 0 ? budget : max;
   // A category whose returns outweigh its purchases nets negative: no bar.
-  const width = Math.max(0, Math.min(100, (total / Math.max(denom, 1)) * 100));
+  const width = over ? 100 : Math.max(0, Math.min(100, (total / Math.max(denom, 1)) * 100));
+  // w-full because Safari doesn't stretch the children of a flex button.
   return (
-    <div className="h-1.5 overflow-hidden rounded-full bg-canvas">
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas">
       <div
         className="h-full rounded-full"
         style={{ width: `${width}%`, background: over ? OVER : budget != null ? GOOD : color }}
@@ -60,13 +64,20 @@ function Bar({ total, budget, max, color }: { total: number; budget: number | nu
 }
 
 function Amount({ total, budget }: { total: number; budget: number | null }) {
-  const over = budget != null && budget > 0 && total > budget;
+  const over = isOver(total, budget);
   return (
-    <span className="tabular-nums text-prose">
-      {fmtUSD(total)}
+    // Too narrow for one line, the budget drops below the amount in one piece.
+    <span className="text-right tabular-nums text-prose">
+      <span className="inline-block whitespace-nowrap">
+        {fmtUSD(total)}
+        {budget != null && <span className="ml-1 text-xs text-faint">spent</span>}
+      </span>
       {budget != null && (
-        <span className="ml-1.5 text-xs" style={{ color: over ? OVER : "#8aa498" }}>
-          / {fmtUSD(budget)}
+        <span
+          className="ml-1.5 inline-block whitespace-nowrap text-xs"
+          style={{ color: over ? OVER : "#8aa498" }}
+        >
+          / {fmtUSD(budget)} budget
         </span>
       )}
     </span>

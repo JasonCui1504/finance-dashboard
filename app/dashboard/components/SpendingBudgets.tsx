@@ -111,6 +111,38 @@ function Row({ line, todayShare, indent }: { line: Line; todayShare: number | nu
   );
 }
 
+type Section = { group: Line; lines: Line[]; whole: boolean };
+
+function Sections({ sections, todayShare }: { sections: Section[]; todayShare: number | null }) {
+  return (
+    <div className="flex flex-col gap-4">
+      {sections.map((s) => (
+        <div key={s.group.key}>
+          {s.whole ? (
+            <ul>
+              <Row line={s.group} todayShare={todayShare} />
+            </ul>
+          ) : (
+            <>
+              <div className="flex items-baseline gap-2 pb-1">
+                <p className="text-xs uppercase tracking-wide text-faint">{s.group.name}</p>
+                <p className="text-xs tabular-nums text-faint">
+                  {fmtUSD(s.group.spent)} of {fmtUSD(s.group.limit)}
+                </p>
+              </div>
+              <ul>
+                {s.lines.map((l) => (
+                  <Row key={l.key} line={l} todayShare={todayShare} />
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Every budget against what was spent in one calendar month, counted the
  * same way as the All spending breakdown: card purchases net of refunds,
@@ -145,20 +177,18 @@ export default function SpendingBudgets({
   const to = current ? today : lastDay(month);
   const known = new Set([NONE, MANUAL, CREDITS, ...taxonomy.categories.map((c) => catKey(c.id))]);
   const totals = foldUnknown(totalsFor(days, monthly, `${month}-01`, to), known);
-  const spentIn = (categoryId: number) => totals.byCategory.get(catKey(categoryId)) ?? 0;
-  const billsIn = (categoryId: number) => totals.billsByCategory.get(catKey(categoryId)) ?? 0;
   const line = (key: string, name: string, ids: number[], limit: number): Line => {
-    const spent = ids.reduce((s, id) => s + spentIn(id), 0);
-    const bills = ids.reduce((s, id) => s + billsIn(id), 0);
+    const spent = ids.reduce((s, id) => s + (totals.byCategory.get(catKey(id)) ?? 0), 0);
+    const bills = ids.reduce((s, id) => s + (totals.billsByCategory.get(catKey(id)) ?? 0), 0);
     return { key, name, spent, limit, billsOnly: spent > 0.005 && Math.abs(spent - bills) < 0.005 };
   };
   // A $0 budget with nothing spent is just unset; listed in the footnote.
   const unset: string[] = [];
 
-  const catBudget = new Map(budgets.filter((b) => b.category_id != null).map((b) => [b.category_id!, b.monthly_limit]));
   // Sections in the taxonomy's own order: a group budgeted by its categories
   // lists them with a subtotal; a group budgeted as a whole is one line.
-  const sections = taxonomy.groups.flatMap((g) => {
+  const catBudget = new Map(budgets.filter((b) => b.category_id != null).map((b) => [b.category_id!, b.monthly_limit]));
+  const sections = taxonomy.groups.flatMap((g): Section[] => {
     const cats = taxonomy.categories.filter((c) => c.group_id === g.id);
     const lines: Line[] = cats
       .filter((c) => catBudget.has(c.id))
@@ -249,31 +279,7 @@ export default function SpendingBudgets({
         )}
       </div>
 
-      <div className="flex flex-col gap-4">
-        {sections.map((s) => (
-          <div key={s.group.key}>
-            {s.whole ? (
-              <ul>
-                <Row line={s.group} todayShare={todayShare} />
-              </ul>
-            ) : (
-              <>
-                <div className="flex items-baseline gap-2 pb-1">
-                  <p className="text-xs uppercase tracking-wide text-faint">{s.group.name}</p>
-                  <p className="text-xs tabular-nums text-faint">
-                    {fmtUSD(s.group.spent)} of {fmtUSD(s.group.limit)}
-                  </p>
-                </div>
-                <ul>
-                  {s.lines.map((l) => (
-                    <Row key={l.key} line={l} todayShare={todayShare} />
-                  ))}
-                </ul>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
+      <Sections sections={sections} todayShare={todayShare} />
 
       <p className="text-[11px] leading-relaxed text-faint">
         ▲ over · ● within {Math.round((1 - CLOSE_AT) * 100)}% of the limit

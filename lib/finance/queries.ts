@@ -1,5 +1,12 @@
 import type { Row } from "@libsql/client";
-import { benefitWindow, monthlyLedger, type BenefitMonth, type BenefitResets } from "./benefitWindow";
+import {
+  benefitWindow,
+  halfYearStanding,
+  isBenefitResets,
+  monthlyLedger,
+  type BenefitMonth,
+  type BenefitResets,
+} from "./benefitWindow";
 import { UNCATEGORIZED, merchantKey, merchantName } from "./categories";
 import { getDb } from "./db";
 import { getLumpyThreshold, lumpySql } from "./lumpy";
@@ -120,6 +127,8 @@ export type Transaction = {
   hidden: boolean;
   /** Lumpy spending (trips, annual fees, one-offs) rather than everyday. */
   lumpy: boolean;
+  /** Also logged in the shared travel budget (lib/finance/travel.ts). */
+  in_travel_budget: boolean;
 };
 
 export type CategorySpend = { category: string; total: number };
@@ -369,7 +378,10 @@ export async function listCardPayments(): Promise<CardPayment[]> {
 export async function listTransactions(limit: number | null = 500): Promise<Transaction[]> {
   const [db, threshold] = await Promise.all([getDb(), getLumpyThreshold()]);
   const rs = await db.execute({
-    sql: `SELECT t.*, c.name AS category_name, ${lumpySql(threshold)} AS is_lumpy FROM transactions t
+    sql: `SELECT t.*, c.name AS category_name, ${lumpySql(threshold)} AS is_lumpy,
+            EXISTS (SELECT 1 FROM travel_links l JOIN travel_expenses e ON e.id = l.expense_id
+                    WHERE l.transaction_id = t.id) AS in_travel_budget
+          FROM transactions t
           LEFT JOIN spending_categories c ON c.id = t.category_id
           ORDER BY t.date DESC, t.id DESC LIMIT ?`,
     args: [limit ?? -1],
@@ -387,6 +399,7 @@ export async function listTransactions(limit: number | null = 500): Promise<Tran
     benefit_id: r.benefit_id == null ? null : num(r.benefit_id),
     hidden: num(r.hidden) === 1,
     lumpy: num(r.is_lumpy ?? 0) === 1,
+    in_travel_budget: num(r.in_travel_budget) === 1,
   }));
 }
 
@@ -416,7 +429,7 @@ export type CardBenefit = {
   name: string;
   amount: number;
   period: "annual" | "monthly";
-  /** When an annual credit resets: Jan 1, or the card's anniversary. */
+  /** When an annual credit resets: Jan 1 (whole or in two halves), or the card's anniversary. */
   resets: BenefitResets;
   sort_order: number | null;
 };
@@ -432,7 +445,7 @@ export async function listCardBenefits(): Promise<CardBenefit[]> {
     name: String(r.name),
     amount: num(r.amount),
     period: String(r.period) === "monthly" ? "monthly" : "annual",
-    resets: String(r.resets) === "anniversary" ? "anniversary" : "calendar",
+    resets: isBenefitResets(String(r.resets)) ? (String(r.resets) as BenefitResets) : "calendar",
     sort_order: r.sort_order == null ? null : num(r.sort_order),
   }));
 }
@@ -447,24 +460,34 @@ export type BenefitProgress = {
   /** Resets on the card's anniversary rather than Jan 1. */
   by_anniversary: boolean;
   /**
-   * What could have been redeemed so far: an annual credit's amount, or a
-   * monthly one's allowance for each month counted through this one.
+   * What could have been redeemed so far: an annual credit's amount (half of
+   * a twice-a-year one's if tracking began after June), or a monthly one's
+   * allowance for each month counted through this one.
    */
   available: number;
+  /** Twice-a-year credits: unused from a half that's over, so gone. */
+  expired: number;
+  /** Twice-a-year credits: the second half's amount before it opens. */
+  upcoming: number;
+  /** When what's unused now is lost (exclusive); window_end unless a half ends first. */
+  deadline: string;
   /** Monthly credits only: Jan to Dec of this year, month by month. */
   months: BenefitMonth[] | null;
   /** Monthly credits only: months counted in `available`. */
   months_counted: number;
+  /** First recorded net worth, when tracking began; null if none yet. */
+  tracked_from: string | null;
 };
 
 /**
  * How much of each benefit has been redeemed in its benefit year containing
  * `asOf` (YYYY-MM-DD): the calendar year, or the card-anniversary year for a
- * credit that resets then.
+ * credit that resets then. Halves and months that ended before the first
+ * recorded net worth aren't counted.
  */
 export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[]> {
   const db = await getDb();
-  const [benefits, cards, credits, months] = await Promise.all([
+  const [benefits, cards, credits, months, first] = await Promise.all([
     listCardBenefits(),
     listCreditCards(),
     db.execute(
@@ -474,7 +497,9 @@ export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[
     // The months each card has imported transactions: a monthly credit can't
     // be called missed for a month whose statement isn't in.
     db.execute("SELECT DISTINCT card_id, substr(date, 1, 7) AS month FROM transactions"),
+    db.execute("SELECT MIN(date) AS date FROM daily_snapshots"),
   ]);
+  const trackedFrom = first.rows[0]?.date == null ? null : String(first.rows[0].date);
   const anniversary = new Map(cards.map((c) => [c.id, c.anniversary]));
   const imported = new Map<number, Set<string>>();
   for (const r of months.rows) {
@@ -490,25 +515,31 @@ export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[
     rows.set(id, list);
   }
   return benefits.map((b) => {
-    const w = benefitWindow(b, anniversary.get(b.card_id) ?? null, asOf);
+    const w = benefitWindow(b, anniversary.get(b.card_id) ?? null, asOf, trackedFrom);
     const inWindow = (rows.get(b.id) ?? []).filter((t) => t.date >= w.start && t.date < w.end);
     // Net: a reversal (the issuer clawing a credit back) cancels the credit
     // rather than counting as more of the benefit used.
     const net = inWindow.reduce((s, t) => s + t.amount, 0);
     const ledger =
       b.period === "monthly"
-        ? monthlyLedger(b.amount, rows.get(b.id) ?? [], asOf, imported.get(b.card_id) ?? null)
+        ? monthlyLedger(b.amount, rows.get(b.id) ?? [], asOf, imported.get(b.card_id) ?? null, w.start)
         : null;
+    const half =
+      b.period === "annual" && b.resets === "half" ? halfYearStanding(b.amount, inWindow, asOf, w.start) : null;
     return {
       benefit_id: b.id,
-      used: Math.max(0, -net),
-      available: ledger ? ledger.available : b.amount,
+      used: half ? half.used : Math.max(0, -net),
+      available: ledger ? ledger.available : half ? half.available : b.amount,
+      expired: half?.expired ?? 0,
+      upcoming: half?.upcoming ?? 0,
+      deadline: half?.deadline ?? w.end,
       months: ledger ? ledger.months : null,
       months_counted: ledger ? ledger.counted : 0,
       months_used: new Set(inWindow.filter((t) => t.amount < 0).map((t) => t.date.slice(0, 7))).size,
       window_start: w.start,
       window_end: w.end,
       by_anniversary: w.byAnniversary,
+      tracked_from: trackedFrom,
     };
   });
 }
@@ -972,20 +1003,27 @@ export type Budget = { id: number; category: string; monthly_limit: number };
 
 /**
  * Budgets in the original { category, monthly_limit } shape, for code written
- * against it. A group budget is named by the group ("Fixed").
+ * against it. A group budget is named by the group ("Fixed"). Groups with
+ * their budget turned off are left out.
  */
 export async function listBudgets(): Promise<Budget[]> {
   const db = await getDb();
   const rs = await db.execute(
-    `SELECT b.id, COALESCE(c.name, g.name) AS name, b.monthly_limit
+    `SELECT b.id, COALESCE(c.name, g.name) AS name, b.monthly_limit,
+            COALESCE(g.budget_mode, cg.budget_mode) AS mode
      FROM spending_budgets b
      LEFT JOIN spending_categories c ON c.id = b.category_id
      LEFT JOIN spending_groups g ON g.id = b.group_id
+     LEFT JOIN spending_groups cg ON cg.id = c.group_id
      ORDER BY name`
   );
   return rs.rows
-    .filter((r) => r.name != null)
-    .map((r) => ({ id: num(r.id), category: String(r.name), monthly_limit: num(r.monthly_limit) }));
+    .filter((r) => r.name != null && r.mode !== "off")
+    .map((r) => ({
+      id: num(r.id),
+      category: String(r.name),
+      monthly_limit: num(r.monthly_limit),
+    }));
 }
 
 /** Monthly-equivalent amount for recurring income; null for one-off/irregular. */
