@@ -1,6 +1,16 @@
 import { NextRequest } from "next/server";
 import { badRequest, requireSession } from "../../../../lib/finance/api";
-import { flagSureMatches, getTravelStatus, linkCharges, setTravelPerson, syncTravel, unlinkCharge } from "../../../../lib/finance/travel";
+import { isPaidWith } from "../../../../lib/finance/paidWith";
+import {
+  addExtra,
+  flagSureMatches,
+  getTravelStatus,
+  linkCharges,
+  markPaidWith,
+  setTravelPerson,
+  syncTravel,
+  unlinkCharge,
+} from "../../../../lib/finance/travel";
 
 const isId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
 
@@ -9,6 +19,8 @@ const isId = (v: unknown): v is number => typeof v === "number" && Number.isInte
 export async function GET(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
+  // The copy from the last check, without reading the travel budget again.
+  if (request.nextUrl.searchParams.has("cached")) return Response.json(await getTravelStatus());
   try {
     await syncTravel();
   } catch (err) {
@@ -32,18 +44,32 @@ export async function PUT(request: NextRequest) {
   return Response.json({ ok: true });
 }
 
-// Flag confirmed charges ({ links: [{ expense_id, transaction_id }] }).
+// Flag a charge as an expense ({ expense_id, transaction_id, extra_id? }), or
+// add a refund or second charge to one ({ expense_id, extra_id }). Answers
+// with the updated status, without another sync.
 export async function POST(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
-  const b = await request.json();
-  const links: { expense_id: unknown; transaction_id: unknown }[] = Array.isArray(b.links) ? b.links : [];
-  const valid = links.flatMap((l) =>
-    isId(l?.expense_id) && isId(l?.transaction_id) ? [{ expense_id: l.expense_id, transaction_id: l.transaction_id }] : []
-  );
-  if (!valid.length || valid.length !== links.length || valid.length > 500) return badRequest("Pick at least one charge");
-  const error = await linkCharges(valid);
-  return error ? badRequest(error) : Response.json({ ok: true, changed: valid.length });
+  const { expense_id, transaction_id, extra_id } = await request.json();
+  if (!isId(expense_id)) return badRequest("expense_id is required");
+  if (transaction_id == null && extra_id == null) return badRequest("Pick a transaction");
+  if ((transaction_id != null && !isId(transaction_id)) || (extra_id != null && !isId(extra_id))) {
+    return badRequest("Pick a transaction");
+  }
+  let error = transaction_id == null ? null : await linkCharges([{ expense_id, transaction_id }]);
+  if (!error && extra_id != null) error = await addExtra(expense_id, extra_id);
+  return error ? badRequest(error) : Response.json(await getTravelStatus());
+}
+
+// How an expense with no card charge was paid ({ expense_id, paid_with }; null clears it).
+export async function PATCH(request: NextRequest) {
+  const unauthorized = requireSession(request);
+  if (unauthorized) return unauthorized;
+  const { expense_id, paid_with } = await request.json();
+  if (!isId(expense_id)) return badRequest("expense_id is required");
+  if (paid_with !== null && !isPaidWith(paid_with)) return badRequest("Pick how it was paid");
+  await markPaidWith(expense_id, paid_with);
+  return Response.json(await getTravelStatus());
 }
 
 // Take the flag off a charge ({ transaction_id }).
@@ -53,5 +79,5 @@ export async function DELETE(request: NextRequest) {
   const b = await request.json();
   if (!isId(b.transaction_id)) return badRequest("transaction_id is required");
   await unlinkCharge(b.transaction_id);
-  return Response.json({ ok: true });
+  return Response.json(await getTravelStatus());
 }

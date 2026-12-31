@@ -1,5 +1,6 @@
 import type { Row } from "@libsql/client";
 import {
+  HAND_LOG_START,
   benefitWindow,
   halfYearStanding,
   isBenefitResets,
@@ -400,7 +401,9 @@ export async function listTransactions(limit: number | null = 500): Promise<Tran
   const rs = await db.execute({
     sql: `SELECT t.*, c.name AS category_name, ${lumpySql(threshold)} AS is_lumpy,
             EXISTS (SELECT 1 FROM travel_links l JOIN travel_expenses e ON e.id = l.expense_id
-                    WHERE l.transaction_id = t.id) AS in_travel_budget
+                    WHERE l.transaction_id = t.id
+                       OR EXISTS (SELECT 1 FROM travel_extra_links x
+                                  WHERE x.expense_id = l.expense_id AND x.transaction_id = t.id)) AS in_travel_budget
           FROM transactions t
           LEFT JOIN spending_categories c ON c.id = t.category_id
           ORDER BY t.date DESC, t.id DESC LIMIT ?`,
@@ -557,7 +560,11 @@ export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[
     rows.set(id, list);
   }
   return benefits.map((b) => {
-    const w = benefitWindow(b, anniversary.get(b.card_id) ?? null, asOf, trackedFrom);
+    // Hand-logged months go back further than the net worth history.
+    const handStart = `${HAND_LOG_START}-01`;
+    const from =
+      b.off_statement && b.period === "monthly" && trackedFrom && trackedFrom > handStart ? handStart : trackedFrom;
+    const w = benefitWindow(b, anniversary.get(b.card_id) ?? null, asOf, from);
     const inWindow = (rows.get(b.id) ?? []).filter((t) => t.date >= w.start && t.date < w.end);
     // Net: a reversal (the issuer clawing a credit back) cancels the credit
     // rather than counting as more of the benefit used.

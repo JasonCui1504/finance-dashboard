@@ -204,6 +204,17 @@ const SCHEMA = [
     expense_id INTEGER PRIMARY KEY,
     transaction_id INTEGER NOT NULL UNIQUE
   )`,
+  // More transactions belonging to an expense's charge: a partial refund, a
+  // second charge. They only count while the expense has its main charge.
+  `CREATE TABLE IF NOT EXISTS travel_extra_links (
+    transaction_id INTEGER PRIMARY KEY,
+    expense_id INTEGER NOT NULL
+  )`,
+  // How an expense with no card charge was paid (lib/finance/paidWith.ts).
+  `CREATE TABLE IF NOT EXISTS travel_marks (
+    expense_id INTEGER PRIMARY KEY,
+    paid_with TEXT NOT NULL
+  )`,
   // Flags you took off, so the automatic match doesn't put them back.
   `CREATE TABLE IF NOT EXISTS travel_unlinks (
     expense_id INTEGER NOT NULL,

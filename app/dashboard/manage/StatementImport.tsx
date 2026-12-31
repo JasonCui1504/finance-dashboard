@@ -541,16 +541,6 @@ export default function StatementImport({
           </div>
         </div>
       )}
-
-      <p className="text-xs text-faint">
-        Download your statement from your card issuer, pick the card, and upload
-        it here — CSV, tab-separated, or plain text copied from the issuer&apos;s
-        activity table. Categories are auto-assigned from the merchant name —
-        review and adjust any before importing. Declined transactions and card
-        payments are skipped automatically; refunds import as credits (shown in
-        green) that net against that category&apos;s spend. Parsing happens in
-        your browser.
-      </p>
     </div>
   );
 }

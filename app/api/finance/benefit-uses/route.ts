@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../lib/finance/api";
+import { HAND_LOG_START } from "../../../../lib/finance/benefitWindow";
 import { getDb } from "../../../../lib/finance/db";
 import { listBenefitUses } from "../../../../lib/finance/queries";
 
@@ -26,6 +27,7 @@ export async function POST(request: NextRequest) {
   if (!benefitId) return badRequest("benefit_id is required");
   const date = String(b.date ?? "");
   if (!isDay(date)) return badRequest("Pick the date it was used");
+  if (date.slice(0, 7) < HAND_LOG_START) return badRequest("Uses can only be logged from September 2026 on");
   const amount = Number(b.amount);
   if (!Number.isFinite(amount) || amount <= 0) return badRequest("Amount must be positive");
 

@@ -1,26 +1,50 @@
 "use client";
 
-import { useState } from "react";
-import type { Charge, TravelMatch, TravelStatus } from "../../../lib/finance/travel";
+import { useEffect, useState } from "react";
+import { PAID_WITH } from "../../../lib/finance/paidWith";
+import type { Charge, TravelExpense, TravelMatch, TravelMatched, TravelStatus } from "../../../lib/finance/travel";
 import { fmtUSD } from "../components/format";
 
-const btnCls =
-  "rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-canvas transition-opacity hover:opacity-90 disabled:opacity-50";
 const ghostBtnCls =
   "rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose disabled:opacity-50";
 const selectCls =
-  "max-w-full rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent";
+  "max-w-full rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent disabled:opacity-50";
 
 const monthLabel = (m: string) =>
   new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 const dayLabel = (d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const signed = (n: number) => (n < 0 ? `−${fmtUSD(-n)}` : fmtUSD(n));
+const chargeLabel = (c: Charge) => `${dayLabel(c.date)} · ${signed(c.amount)} · ${c.description.slice(0, 40)}`;
+const about = (e: TravelExpense) => [e.category, e.trip, e.notes].filter(Boolean).join(" · ");
+const isOff = (m: TravelMatched) => Math.abs(m.total - m.expense.amount) >= 0.005;
 
-/** Flags card charges that are in the travel budget; you choose where more than one could be it. */
+function ExpenseLabel({ expense }: { expense: TravelExpense }) {
+  return (
+    <>
+      <span className="w-20 text-xs text-faint">{monthLabel(expense.month)}</span>
+      <span className="w-20 text-right tabular-nums text-prose">{fmtUSD(expense.amount)}</span>
+      <span className="min-w-40 flex-1 truncate text-subtle" title={about(expense)}>
+        {about(expense)}
+      </span>
+    </>
+  );
+}
+
+/** Ties your travel budget expenses to card charges, or to how else they were paid. */
 export default function TravelMatches({ onApplied, onError }: { onApplied: (n: number) => void; onError: (msg: string) => void }) {
   const [data, setData] = useState<TravelStatus | null>(null);
-  const [picks, setPicks] = useState<Record<number, number>>({});
   const [busy, setBusy] = useState(false);
+
+  // Opens on the last check; "Check again" reads the travel budget anew.
+  useEffect(() => {
+    fetch("/api/finance/travel?cached=1")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: TravelStatus | null) => {
+        if (d?.synced_at) setData((now) => now ?? d);
+      })
+      .catch(() => {});
+  }, []);
 
   async function call<T>(init?: RequestInit): Promise<T> {
     const res = await fetch("/api/finance/travel", { headers: { "Content-Type": "application/json" }, ...init });
@@ -41,46 +65,55 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
   async function load() {
     const d = await call<TravelStatus & { flagged: number }>();
     setData(d);
-    setPicks({});
-    if (d.flagged > 0) onApplied(d.flagged);
+    onApplied(d.flagged);
   }
   const choosePerson = (id: number) =>
     run(async () => {
       await call({ method: "PUT", body: JSON.stringify({ person_id: id }) });
       await load();
     });
-  const apply = () =>
+  /** Saves one choice; `flagged` is how many charges it flagged. */
+  const save = (method: "POST" | "PATCH" | "DELETE", body: object, flagged = 0) =>
     run(async () => {
-      const links = Object.entries(picks).map(([e, t]) => ({ expense_id: Number(e), transaction_id: t }));
-      await call({ method: "POST", body: JSON.stringify({ links }) });
-      onApplied(links.length);
-      await load();
+      setData(await call<TravelStatus>({ method, body: JSON.stringify(body) }));
+      onApplied(flagged);
     });
 
-  const options = (m: TravelMatch) => m.likely.length + m.other.length + m.close.length;
-  const found = data?.matches.filter((m) => options(m) > 0) ?? [];
-  const missing = data?.matches.filter((m) => options(m) === 0) ?? [];
-  const count = Object.keys(picks).length;
-  const usedBy = new Map(Object.entries(picks).map(([e, t]) => [t, Number(e)]));
+  // A choice is "paid:<kind>", "tx:<id>" or "pair:<id>:<id>"; blank clears the mark.
+  function choose(expense: TravelExpense, value: string) {
+    const [kind, a, b] = value.split(":");
+    if (kind === "tx") save("POST", { expense_id: expense.id, transaction_id: Number(a) }, 1);
+    else if (kind === "pair") save("POST", { expense_id: expense.id, transaction_id: Number(a), extra_id: Number(b) }, 2);
+    else save("PATCH", { expense_id: expense.id, paid_with: kind === "paid" ? a : null });
+  }
 
-  const option = (c: Charge, expenseId: number) => (
-    <option key={c.id} value={c.id} disabled={usedBy.has(c.id) && usedBy.get(c.id) !== expenseId}>
-      {dayLabel(c.date)} · {fmtUSD(c.amount)} · {c.description.slice(0, 40)} · {c.card} · {c.category}
-    </option>
-  );
+  const possible = (m: TravelMatch) => m.likely.length + m.other.length + m.close.length + m.pairs.length;
+  const txOptions = (label: string, list: Charge[]) =>
+    list.length > 0 && (
+      <optgroup label={label}>
+        {list.map((c) => (
+          <option key={c.id} value={`tx:${c.id}`}>
+            {chargeLabel(c)} · {c.card}
+          </option>
+        ))}
+      </optgroup>
+    );
+  // The ones that don't add up first.
+  const matched = [...(data?.matched ?? [])].sort((a, b) => Number(isOff(b)) - Number(isOff(a)));
+  const offCount = matched.filter(isOff).length;
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-xs text-faint">
-        Flags card charges that match your expenses in the travel budget app, by exact amount, up to a year before the month
-        it&apos;s logged under. A clear match is flagged for you, here and after each daily refresh; pick the rest below if you
-        like. Expenses with no match (gift cards, cash) still count in the Relationship chart. Only the flag
-        changes, never the charge&apos;s category, and the travel budget is only read.
-      </p>
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={() => run(load)} disabled={busy} className={ghostBtnCls}>
           {busy ? "Working…" : data ? "Check again" : "Check travel budget"}
         </button>
+        {data?.synced_at && (
+          <span className="text-xs text-faint">
+            Last checked{" "}
+            {new Date(data.synced_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+          </span>
+        )}
         {data?.configured && (
           <label className="flex items-center gap-1.5 text-xs text-faint">
             You are
@@ -107,57 +140,108 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
           &quot;Travel budget link&quot; section has the steps.
         </p>
       )}
-      {data?.configured && data.person_id != null && data.matches.length === 0 && (
-        <p className="text-sm text-faint">
-          {data.matched > 0 ? `All ${data.matched} of your expenses are already flagged.` : "No expenses found for this person."}
-        </p>
+      {data?.configured && data.person_id != null && data.matches.length + data.matched.length === 0 && (
+        <p className="text-sm text-faint">No expenses found for this person.</p>
       )}
 
-      {found.length > 0 && (
-        <>
+      {data && data.matches.length > 0 && (
+        <div>
+          <p className="mb-1 text-xs text-subtle">No card charge ({data.matches.length})</p>
           <ul>
-            {found.map(({ expense, likely, other, close }) => (
-              <li key={expense.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2 text-sm">
-                <span className="w-20 text-xs text-faint">{monthLabel(expense.month)}</span>
-                <span className="w-20 text-right tabular-nums text-prose">{fmtUSD(expense.amount)}</span>
-                <span className="min-w-0 flex-1 truncate text-subtle">{[expense.category, expense.trip, expense.notes].filter(Boolean).join(" · ")}</span>
+            {data.matches.map((m) => (
+              <li key={m.expense.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2 text-sm">
+                <ExpenseLabel expense={m.expense} />
                 <select
-                  aria-label={`Card charge for the ${fmtUSD(expense.amount)} ${expense.category} expense in ${monthLabel(expense.month)}`}
-                  value={picks[expense.id] ?? ""}
-                  onChange={(e) => {
-                    const next = { ...picks };
-                    if (e.target.value) next[expense.id] = Number(e.target.value);
-                    else delete next[expense.id];
-                    setPicks(next);
-                  }}
-                  className={selectCls}
+                  aria-label={`How the ${fmtUSD(m.expense.amount)} ${m.expense.category} expense in ${monthLabel(m.expense.month)} was paid`}
+                  value={m.expense.paid_with ? `paid:${m.expense.paid_with}` : ""}
+                  disabled={busy}
+                  onChange={(e) => choose(m.expense, e.target.value)}
+                  className={`${selectCls} w-72`}
                 >
-                  <option value="">{`Choose (${likely.length + other.length + close.length} possible)`}</option>
-                  {likely.map((c) => option(c, expense.id))}
-                  {other.length > 0 && <optgroup label="Same amount, another month">{other.map((c) => option(c, expense.id))}</optgroup>}
-                  {close.length > 0 && <optgroup label="Close amount">{close.map((c) => option(c, expense.id))}</optgroup>}
+                  <option value="">
+                    {m.expense.paid_with
+                      ? "Not marked"
+                      : `How was it paid?${possible(m) > 0 ? ` (${possible(m)} possible ${possible(m) === 1 ? "charge" : "charges"})` : ""}`}
+                  </option>
+                  <option value="paid:pending">Pending payment (not charged yet)</option>
+                  <optgroup label="Not on a card">
+                    {PAID_WITH.filter((p) => p.key !== "pending").map((p) => (
+                      <option key={p.key} value={`paid:${p.key}`}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {txOptions("Same amount, that month", m.likely)}
+                  {txOptions("Same amount, another month", m.other)}
+                  {m.pairs.length > 0 && (
+                    <optgroup label="Two that add up to it">
+                      {m.pairs.map(({ main, extra }) => (
+                        <option key={`${main.id}-${extra.id}`} value={`pair:${main.id}:${extra.id}`}>
+                          {fmtUSD(main.amount)} {extra.amount < 0 ? "−" : "+"} {fmtUSD(Math.abs(extra.amount))} · {dayLabel(main.date)} ·{" "}
+                          {main.description.slice(0, 30)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {txOptions("Close amount", m.close)}
                 </select>
               </li>
             ))}
           </ul>
-          <button type="button" onClick={apply} disabled={busy || count === 0} className={`${btnCls} self-start`}>
-            Flag {count} charge{count === 1 ? "" : "s"}
-          </button>
-        </>
+        </div>
       )}
 
-      {missing.length > 0 && (
-        <details className="text-xs text-faint">
-          <summary className="cursor-pointer select-none hover:text-subtle">
-            {missing.length} expense{missing.length === 1 ? "" : "s"} with no matching card charge
+      {matched.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer select-none text-xs text-subtle hover:text-prose">
+            Matched to a card ({matched.length}){offCount > 0 ? ` · ${offCount} with a different amount` : ""} · open to add a refund or
+            second charge
           </summary>
-          <p className="mt-1">Gift card, cash, split over several charges, or on a statement not imported yet. They still count in the
-            Relationship chart, as &quot;No card match&quot;.</p>
           <ul className="mt-1">
-            {missing.map(({ expense }) => (
-              <li key={expense.id}>
-                {monthLabel(expense.month)} · {fmtUSD(expense.amount)} · {expense.category}
-                {expense.notes ? ` · ${expense.notes}` : ""}
+            {matched.map((m) => (
+              <li key={m.expense.id} className="border-t border-line py-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <ExpenseLabel expense={m.expense} />
+                  <span className={`text-xs tabular-nums ${isOff(m) ? "text-[#c98500]" : "text-faint"}`}>
+                    {isOff(m)
+                      ? `${signed(m.total)} on card, ${fmtUSD(Math.abs(m.total - m.expense.amount))} ${m.total > m.expense.amount ? "more" : "less"} than logged`
+                      : "✓ adds up"}
+                  </span>
+                </div>
+                <ul className="mt-1 flex flex-col gap-1 pl-3 text-xs text-faint">
+                  {[m.main, ...m.extras].map((c) => (
+                    <li key={c.id}>
+                      {chargeLabel(c)} · {c.card}{" "}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => save("DELETE", { transaction_id: c.id })}
+                        aria-label={`Remove ${chargeLabel(c)} from this expense`}
+                        className="text-faint hover:text-red-400"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                  {m.suggestions.length > 0 && (
+                    <li>
+                      <select
+                        aria-label={`Add a refund or another charge to the ${fmtUSD(m.expense.amount)} ${m.expense.category} expense`}
+                        value=""
+                        disabled={busy}
+                        onChange={(e) => e.target.value && save("POST", { expense_id: m.expense.id, extra_id: Number(e.target.value) }, 1)}
+                        className={`${selectCls} w-72`}
+                      >
+                        <option value="">+ Add a refund or another charge</option>
+                        {m.suggestions.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {chargeLabel(c)}
+                          </option>
+                        ))}
+                      </select>
+                    </li>
+                  )}
+                </ul>
               </li>
             ))}
           </ul>

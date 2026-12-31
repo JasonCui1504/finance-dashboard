@@ -9,6 +9,7 @@ import { normalizeDescription } from "../../../lib/finance/categories";
 import { summarizeTax } from "../../../lib/finance/tax";
 import { CASH_TICKER } from "../../../lib/finance/prices";
 import PageNav from "../components/PageNav";
+import HandLoggedBenefits from "./HandLoggedBenefits";
 import StatementImport from "./StatementImport";
 import TravelMatches from "./TravelMatches";
 import HoldingsImport from "./HoldingsImport";
@@ -156,6 +157,8 @@ const btnCls =
 const ghostBtnCls =
   "rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose";
 const linkBtnCls = "text-xs text-faint transition-colors hover:text-subtle";
+const benefitSelectCls =
+  "w-full rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent";
 const delBtnCls = "text-xs text-faint transition-colors hover:text-red-400";
 
 /** 1 → "1st", 22 → "22nd", 13 → "13th". */
@@ -392,15 +395,17 @@ type TabProps = { note: Note; touch: () => void };
 function useList<T>(path: string) {
   const [items, setItems] = useState<T[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const reload = useCallback(() => {
-    api<T[]>(path)
+  const reload = useCallback((): Promise<void> => {
+    return api<T[]>(path)
       .then((d) => {
         setItems(d);
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
   }, [path]);
-  useEffect(reload, [reload]);
+  useEffect(() => {
+    reload();
+  }, [reload]);
   return { items, loaded, reload };
 }
 
@@ -457,7 +462,7 @@ function Row({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Logs uses of a benefit that never shows on a statement, and lists them. */
+/** Uses logged by hand before a benefit was switched to its card's statements. */
 function BenefitUses({
   benefit: b,
   uses,
@@ -469,28 +474,6 @@ function BenefitUses({
   onChange: () => void;
   note: (kind: "ok" | "err", text: string) => void;
 }) {
-  const suggested = String(b.period === "annual" && b.resets === "half" ? b.amount / 2 : b.amount);
-  const [date, setDate] = useState(() => new Date().toLocaleDateString("en-CA"));
-  const [amount, setAmount] = useState(suggested);
-  const [busy, setBusy] = useState(false);
-
-  async function log(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await api("/api/finance/benefit-uses", {
-        method: "POST",
-        body: JSON.stringify({ benefit_id: b.id, date, amount: Number(amount) }),
-      });
-      note("ok", `Logged ${fmtUSD(Number(amount))} of ${b.name}.`);
-      onChange();
-    } catch (err) {
-      note("err", err instanceof Error ? err.message : "Failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function remove(u: BenefitUse) {
     if (!window.confirm(`Delete the ${fmtUSD(u.amount)} use of ${b.name} on ${u.date}?`)) return;
     try {
@@ -501,54 +484,22 @@ function BenefitUses({
     }
   }
 
-  const small = "rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent";
   return (
-    <div className="flex w-full flex-col gap-2 pl-3">
-      {b.off_statement && (
-        <form onSubmit={log} className="flex flex-wrap items-center gap-2 text-xs text-faint">
-          Used
-          <input
-            required
-            type="number"
-            step="0.01"
-            min="0.01"
-            aria-label={`Amount of ${b.name} used`}
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className={`${small} w-20`}
-          />
-          on
-          <input
-            required
-            type="date"
-            aria-label={`Date ${b.name} was used`}
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            className={small}
-          />
-          <button disabled={busy} className="rounded border border-line px-2 py-1 text-subtle hover:border-accent hover:text-prose disabled:opacity-50">
-            Log use
+    <ul className="pl-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-faint">
+      {uses.map((u) => (
+        <li key={u.id} className="tabular-nums">
+          {u.date} · {fmtUSD(u.amount)}{" "}
+          <button
+            type="button"
+            onClick={() => remove(u)}
+            aria-label={`Delete ${b.name} use on ${u.date}`}
+            className={delBtnCls}
+          >
+            ×
           </button>
-        </form>
-      )}
-      {uses.length > 0 && (
-        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-faint">
-          {uses.map((u) => (
-            <li key={u.id} className="tabular-nums">
-              {u.date} · {fmtUSD(u.amount)}{" "}
-              <button
-                type="button"
-                onClick={() => remove(u)}
-                aria-label={`Delete ${b.name} use on ${u.date}`}
-                className={delBtnCls}
-              >
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -2533,15 +2484,6 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
 
   return (
     <SectionBox title="Monthly checklist">
-      <div>
-        <p className="text-xs text-faint">
-          Whether each card statement and bill is in for the month. Imports, card
-          totals and logged bills tick themselves; mark the rest done by hand (a
-          card you didn&apos;t use, a bill that skipped a month). Start a new month
-          whenever you like; earlier ones stay open until they&apos;re all in.
-        </p>
-      </div>
-
       <div className="flex flex-wrap gap-1.5">
         {months.map((m) => {
           const its = checklistFor(data, m);
@@ -3180,7 +3122,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
             dashboard show how much of each is still unused, and Real spending
             take each one off the category it pays back. For one that never
             shows on a statement (like Uber Cash), pick &quot;added straight to
-            another account&quot; and log each use here.
+            another account&quot; and check it off in the section below.
           </p>
           <form onSubmit={addBenefit} className="flex flex-wrap items-end gap-2">
             <Field label="Card">
@@ -3273,97 +3215,158 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
             )}
             <button className={btnCls}>Add benefit</button>
           </form>
-          <ul>
-            {benefits.map((b) => (
-              <Row key={b.id}>
-                <span className="text-prose">{b.name}</span>
-                <span className="text-xs text-faint">
-                  {cardName(b.card_id)} · {fmtUSD(b.amount)}{" "}
-                  {b.period === "monthly" ? "/mo" : "/yr"}
-                </span>
-                <span className="ml-auto" />
-                <select
-                  aria-label={`Where ${b.name} shows up`}
-                  value={b.off_statement ? "off" : "on"}
-                  onChange={(e) => setBenefitOffStatement(b, e.target.value === "off")}
-                  className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
-                >
-                  <option value="on">on statement</option>
-                  <option value="off">logged by hand</option>
-                </select>
-                {!b.off_statement && (
-                <label className="flex items-center gap-1.5 text-xs text-faint">
-                  pays back
-                  <CategorySelect
-                    value={b.category_id}
-                    onChange={(id) => setBenefitCategory(b, id)}
-                    taxonomy={taxonomy}
-                    noneLabel="Select category"
-                    ariaLabel={`Category ${b.name} pays back`}
-                    className={`rounded border bg-canvas px-1.5 py-1 text-xs outline-none focus:border-accent ${
-                      b.category_id == null ? "border-[#c98500] text-[#e0a84a]" : "border-line text-prose"
-                    }`}
-                  />
-                </label>
-                )}
-                <select
-                  aria-label={`Whether ${b.name} is a monthly or annual credit`}
-                  value={b.period}
-                  onChange={(e) => setBenefitPeriod(b, e.target.value as "annual" | "monthly")}
-                  className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
-                >
-                  <option value="annual">annual credit</option>
-                  <option value="monthly">monthly credit</option>
-                </select>
-                {b.period === "annual" ? (
-                  <label className="flex items-center gap-1.5 text-xs text-faint">
-                    resets
-                    <select
-                      aria-label={`When ${b.name} resets`}
-                      value={b.resets}
-                      onChange={(e) => setBenefitResets(b, e.target.value as CardBenefit["resets"])}
-                      className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
-                    >
-                      <option value="calendar">Jan 1</option>
-                      <option value="half">Jan 1 and Jul 1 ({fmtUSD(b.amount / 2)} each)</option>
-                      <option value="anniversary">
-                        {(() => {
-                          const a = cards.find((c) => c.id === b.card_id)?.anniversary;
-                          return a ? `on anniversary (${anniversaryLabel(a)})` : "on anniversary (not set)";
-                        })()}
-                      </option>
-                    </select>
-                  </label>
-                ) : (
-                  <span className="text-xs text-faint">resets monthly</span>
-                )}
-                {b.period === "annual" &&
-                  b.resets === "anniversary" &&
-                  !cards.find((c) => c.id === b.card_id)?.anniversary && (
-                    <span className="text-xs text-[#c98500]">set the card&apos;s anniversary above</span>
-                  )}
-                <button onClick={() => removeBenefit(b)} className={delBtnCls}>
-                  delete
-                </button>
-                {(b.off_statement || benefitUses.some((u) => u.benefit_id === b.id)) && (
-                  <BenefitUses
-                    benefit={b}
-                    uses={benefitUses.filter((u) => u.benefit_id === b.id)}
-                    note={note}
-                    onChange={() => {
-                      reloadUses();
-                      touch();
-                    }}
-                  />
-                )}
-              </Row>
-            ))}
-            {benefits.length === 0 && (
-              <p className="py-3 text-sm text-faint">
-                No benefits yet — add one to start tracking what&apos;s unused.
-              </p>
-            )}
-          </ul>
+          {benefits.length === 0 ? (
+            <p className="py-3 text-sm text-faint">
+              No benefits yet — add one to start tracking what&apos;s unused.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[840px] table-fixed text-sm">
+                <colgroup>
+                  <col className="w-[19%]" />
+                  <col className="w-[9%]" />
+                  <col className="w-[11%]" />
+                  <col className="w-[14%]" />
+                  <col className="w-[17%]" />
+                  <col className="w-[23%]" />
+                  <col className="w-[7%]" />
+                </colgroup>
+                <thead className="text-left text-xs text-faint">
+                  <tr>
+                    <th className="p-2 font-normal">Benefit</th>
+                    <th className="px-2 py-2 text-right font-normal">Amount</th>
+                    <th className="px-2 py-2 font-normal">Per</th>
+                    <th className="px-2 py-2 font-normal">Tracked</th>
+                    <th className="px-2 py-2 font-normal">Pays back</th>
+                    <th className="px-2 py-2 font-normal">Resets</th>
+                    <th className="py-2 pl-2">
+                      <span className="sr-only">Delete</span>
+                    </th>
+                  </tr>
+                </thead>
+                {cards
+                  .filter((c) => benefits.some((b) => b.card_id === c.id))
+                  .map((c) => (
+                    <tbody key={c.id}>
+                      <tr className="border-t border-line bg-lift/40">
+                        <th colSpan={7} scope="rowgroup" className="px-2 py-1.5 text-left text-xs font-semibold text-prose">
+                          {c.name}
+                        </th>
+                      </tr>
+                      {benefits
+                        .filter((b) => b.card_id === c.id)
+                        .map((b) => {
+                          const uses = benefitUses.filter((u) => u.benefit_id === b.id);
+                          return (
+                            <Fragment key={b.id}>
+                              <tr className="border-t border-line">
+                                <td className="truncate py-2 pr-2 pl-2 text-prose" title={b.name}>
+                                  {b.name}
+                                </td>
+                                <td className="px-2 py-2 text-right tabular-nums text-prose">{fmtUSD(b.amount)}</td>
+                                <td className="px-2 py-2">
+                                  <select
+                                    aria-label={`Whether ${b.name} is a monthly or annual credit`}
+                                    value={b.period}
+                                    onChange={(e) => setBenefitPeriod(b, e.target.value as "annual" | "monthly")}
+                                    className={benefitSelectCls}
+                                  >
+                                    <option value="annual">year</option>
+                                    <option value="monthly">month</option>
+                                  </select>
+                                </td>
+                                <td className="px-2 py-2">
+                                  <select
+                                    aria-label={`Where ${b.name} shows up`}
+                                    value={b.off_statement ? "off" : "on"}
+                                    onChange={(e) => setBenefitOffStatement(b, e.target.value === "off")}
+                                    className={benefitSelectCls}
+                                  >
+                                    <option value="on">on statement</option>
+                                    <option value="off">by hand</option>
+                                  </select>
+                                </td>
+                                <td className="px-2 py-2">
+                                  {b.off_statement ? (
+                                    <span className="text-xs text-faint">—</span>
+                                  ) : (
+                                    <CategorySelect
+                                      value={b.category_id}
+                                      onChange={(id) => setBenefitCategory(b, id)}
+                                      taxonomy={taxonomy}
+                                      noneLabel="Select category"
+                                      ariaLabel={`Category ${b.name} pays back`}
+                                      className={`w-full rounded border bg-canvas px-1.5 py-1 text-xs outline-none focus:border-accent ${
+                                        b.category_id == null ? "border-[#c98500] text-[#e0a84a]" : "border-line text-prose"
+                                      }`}
+                                    />
+                                  )}
+                                </td>
+                                <td className="px-2 py-2">
+                                  {b.period === "annual" ? (
+                                    <select
+                                      aria-label={`When ${b.name} resets`}
+                                      value={b.resets}
+                                      onChange={(e) => setBenefitResets(b, e.target.value as CardBenefit["resets"])}
+                                      className={benefitSelectCls}
+                                    >
+                                      <option value="calendar">Jan 1</option>
+                                      <option value="half">Jan 1 &amp; Jul 1 ({fmtUSD(b.amount / 2, b.amount % 2 === 0 ? 0 : 2)} each)</option>
+                                      <option value="anniversary">
+                                        {c.anniversary ? `Anniversary (${anniversaryLabel(c.anniversary)})` : "Anniversary (not set)"}
+                                      </option>
+                                    </select>
+                                  ) : (
+                                    <span className="pl-1.5 text-xs text-faint">every month</span>
+                                  )}
+                                  {b.period === "annual" && b.resets === "anniversary" && !c.anniversary && (
+                                    <p className="mt-1 text-xs text-[#c98500]">set the card&apos;s anniversary above</p>
+                                  )}
+                                </td>
+                                <td className="py-2 pl-2 text-right">
+                                  <button onClick={() => removeBenefit(b)} aria-label={`Delete ${b.name}`} className={delBtnCls}>
+                                    delete
+                                  </button>
+                                </td>
+                              </tr>
+                              {!b.off_statement && uses.length > 0 && (
+                                <tr>
+                                  <td colSpan={7} className="pb-3">
+                                    <BenefitUses
+                                      benefit={b}
+                                      uses={uses}
+                                      note={note}
+                                      onChange={() => {
+                                        reloadUses();
+                                        touch();
+                                      }}
+                                    />
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                    </tbody>
+                  ))}
+              </table>
+            </div>
+          )}
+        </SectionBox>
+      )}
+
+      {benefits.some((b) => b.off_statement) && (
+        <SectionBox title="Hand-logged benefits">
+          <HandLoggedBenefits
+            benefits={benefits.filter((b) => b.off_statement)}
+            uses={benefitUses}
+            cards={cards}
+            onChange={async () => {
+              await reloadUses();
+              touch();
+            }}
+            onError={(msg) => note("err", msg)}
+          />
         </SectionBox>
       )}
 
@@ -3384,7 +3387,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           <SectionBox title="Relationship spending">
             <TravelMatches
               onApplied={(n) => {
-                note("ok", `Flagged ${n} charge${n === 1 ? "" : "s"} as relationship spending.`);
+                if (n > 0) note("ok", `Flagged ${n} charge${n === 1 ? "" : "s"} as relationship spending.`);
                 reloadTx();
                 touch();
               }}

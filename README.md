@@ -320,12 +320,16 @@ only reads, and leaves out trips hidden in that app.
   card charges by exact amount, from a year before the month they're logged
   under to two months after, and flags them "relationship". A clear match is
   flagged automatically (on a check, a statement import and the daily refresh);
-  you choose the rest, including charges within 3% of the amount. Only the flag
-  changes, and one you remove isn't put back.
+  you choose the rest, including charges within 3% of the amount and pairs at one
+  merchant that add up to it. A matched expense can take more transactions (a
+  partial refund, a second charge). One with no charge can be marked gift card,
+  airline points or credit, or pending payment, which is matched to its charge
+  once that posts. None of this changes a transaction beyond the flag,
+  and a flag you remove isn't put back.
 - Dashboard → Spending, under the groups: all your costs there for the period,
-  less your credits, never added to other totals. Matched ones count on the
-  charge's day, by group; the rest (gift cards, cash) count in the month they're
-  logged under, as "No card match".
+  less your credits, never added to other totals. Matched ones count what the
+  transactions came to, on the charge's day, by group; the rest count the amount
+  logged there, in its month, striped by how they were paid.
 
 To connect it, create a **read-only** token
 for the travel database (Turso dashboard, or `turso db tokens create <db>
@@ -361,7 +365,8 @@ tiles shown. The preference is stored in the `settings` table
 
 Some credits go straight to another account (Uber Cash, for example). Add them
 under Manage → Spending → Card benefits as "added straight to another account",
-then log each use there. They count in the Card credits section like any other,
+then check off each month you used them under "Hand-logged benefits" (from
+September 2026 on). They count in the Card credits section like any other,
 but never come off Real spending: the card was charged less to begin with.
 
 ## Net worth chart

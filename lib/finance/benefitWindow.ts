@@ -15,6 +15,9 @@
 
 export type BenefitResets = "calendar" | "anniversary" | "half";
 
+/** First month (YYYY-MM) a use can be logged by hand; monthly ones count from here. */
+export const HAND_LOG_START = "2026-09";
+
 export const isBenefitResets = (v: string): v is BenefitResets =>
   v === "calendar" || v === "anniversary" || v === "half";
 

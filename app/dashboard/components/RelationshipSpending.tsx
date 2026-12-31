@@ -1,15 +1,13 @@
 import Link from "next/link";
 import type { RelationshipSpending as Data } from "../../../lib/finance/travel";
+import { PAID_WITH, UNMARKED } from "../../../lib/finance/paidWith";
 import { fmtUSD } from "./format";
 
 type Group = { id: number | null; name: string; color: string };
 
-/** Costs with no card charge: outside the groups, so hatched rather than coloured. */
-const OFF_CARD_FILL = "repeating-linear-gradient(45deg, #8aa498 0 2px, #8aa49838 2px 5px)";
-
 /**
  * Everything of yours in the travel budget for the period, less your credits
- * there. The bar splits it by group, plus what never hit a card. Nothing here
+ * there. The bar splits it by group, then in stripes what never hit a card. Nothing here
  * is added to the spending totals above.
  */
 export default function RelationshipSpending({
@@ -39,17 +37,19 @@ export default function RelationshipSpending({
   // The travel budget records months, not days.
   const inMonths = (e: { month: string }) => e.month >= from.slice(0, 7) && e.month <= to.slice(0, 7);
   const sum = (list: { amount: number }[]) => list.reduce((s, e) => s + e.amount, 0);
-  const offCard = sum(data.unmatched.filter(inMonths));
+  const offCard = data.unmatched.filter(inMonths);
   // Taken straight from the travel budget: most never post to a card.
   const credits = -sum(data.credits.filter(inMonths));
   const later = data.unmatched.filter((e) => e.month > to.slice(0, 7));
-  const all = total + offCard;
+  const all = total + sum(offCard);
   const parts = [
     ...groups
       .map((g) => ({ name: g.name, fill: g.color, total: byGroup.get(g.id) ?? 0 }))
       .filter((g) => g.total > 0)
       .sort((a, b) => b.total - a.total),
-    ...(offCard > 0 ? [{ name: "No card match", fill: OFF_CARD_FILL, total: offCard }] : []),
+    ...[...PAID_WITH, { key: null, ...UNMARKED }]
+      .map((p) => ({ name: p.label, fill: p.fill, total: sum(offCard.filter((e) => e.paid_with === p.key)) }))
+      .filter((p) => p.total > 0),
   ];
   const share = net > 0 && total > 0 && total <= net ? (total / net) * 100 : null;
 
@@ -98,7 +98,7 @@ export default function RelationshipSpending({
               <ul className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-xs">
                 {parts.map((p) => (
                   <li key={p.name} className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full" style={{ background: p.fill }} aria-hidden />
+                    <span className="h-2.5 w-2.5 rounded-sm" style={{ background: p.fill }} aria-hidden />
                     <span className="text-subtle">{p.name}</span>
                     <span className="tabular-nums text-prose">{fmtUSD(p.total)}</span>
                   </li>

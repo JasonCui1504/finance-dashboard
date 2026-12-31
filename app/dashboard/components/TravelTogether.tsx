@@ -24,12 +24,30 @@ function linesBy(expenses: TravelExpense[], keyOf: (e: TravelExpense) => string)
 }
 
 /** One line per trip, category or month, its bar split by who paid. */
-function Breakdown({ title, lines, people, colors }: { title: string; lines: Line[]; people: Data["people"]; colors: Map<number, string> }) {
+function Breakdown({
+  title,
+  unit,
+  lines,
+  people,
+  colors,
+}: {
+  title: string;
+  /** One and many: ["trip", "trips"]. */
+  unit: [string, string];
+  lines: Line[];
+  people: Data["people"];
+  colors: Map<number, string>;
+}) {
   const max = Math.max(...lines.map((l) => l.total), 1);
   return (
-    <div>
-      <p className="mb-2 text-xs text-faint">{title}</p>
-      <ul className="flex flex-col gap-2.5">
+    <section className="overflow-hidden rounded-lg border border-line">
+      <header className="flex items-baseline justify-between gap-2 border-b border-line bg-lift/60 px-4 py-2.5">
+        <h3 className="text-sm font-semibold text-prose">{title}</h3>
+        <span className="text-xs text-faint">
+          {lines.length} {lines.length === 1 ? unit[0] : unit[1]}
+        </span>
+      </header>
+      <ul className="flex flex-col gap-3 p-4">
         {lines.map((l) => (
           <li key={l.key}>
             <div className="flex items-baseline gap-2 text-sm">
@@ -55,7 +73,7 @@ function Breakdown({ title, lines, people, colors }: { title: string; lines: Lin
           </li>
         ))}
       </ul>
-    </div>
+    </section>
   );
 }
 
@@ -161,10 +179,13 @@ export default function TravelTogether({ data }: { data: Data }) {
             </ul>
           </div>
 
-          <div className="grid gap-6 border-t border-line pt-5 md:grid-cols-3">
-            <Breakdown title="By trip" lines={linesBy(shown, (e) => e.trip ?? NO_TRIP)} people={data.people} colors={colors} />
-            <Breakdown title="By category" lines={linesBy(shown, (e) => e.category)} people={data.people} colors={colors} />
-            <Breakdown title="By month" lines={months} people={data.people} colors={colors} />
+          <div className="border-t border-line pt-5">
+            <p className="mb-3 text-xs text-faint">The same {fmtUSD(total)}, split three ways</p>
+            <div className="grid items-start gap-4 md:grid-cols-3">
+              <Breakdown title="By trip" unit={["trip", "trips"]} lines={linesBy(shown, (e) => e.trip ?? NO_TRIP)} people={data.people} colors={colors} />
+              <Breakdown title="By category" unit={["category", "categories"]} lines={linesBy(shown, (e) => e.category)} people={data.people} colors={colors} />
+              <Breakdown title="By month" unit={["month", "months"]} lines={months} people={data.people} colors={colors} />
+            </div>
           </div>
         </>
       )}

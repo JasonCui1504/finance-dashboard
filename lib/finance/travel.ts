@@ -11,7 +11,9 @@
 // rest wait for you to choose. The flag is all that changes on a transaction.
 
 import { createClient } from "@libsql/client";
+import { merchantKey } from "./categories";
 import { getDb } from "./db";
+import { isPaidWith, type PaidWith } from "./paidWith";
 
 const PERSON_KEY = "travel_person_id";
 const SYNCED_KEY = "travel_synced_at";
@@ -25,6 +27,9 @@ const PAID_LATER_MONTHS = 2;
 const CLOSE_SHARE = 0.03;
 const CLOSE_MIN_AMOUNT = 20;
 const CLOSE_MAX_SHOWN = 5;
+/** A split charge or partial refund posts within about this many days. */
+const PAIR_DAYS = 60;
+const SUGGESTIONS_SHOWN = 20;
 
 export type TravelPerson = { id: number; name: string };
 export type TravelExpense = {
@@ -39,6 +44,8 @@ export type TravelExpense = {
   trip: string | null;
   /** One of your card charges is confirmed as this expense. */
   matched: boolean;
+  /** How it was paid, when you've marked it as not a card charge. */
+  paid_with: PaidWith | null;
 };
 export type Charge = { id: number; date: string; description: string; amount: number; card: string; category: string };
 export type TravelMatch = {
@@ -49,13 +56,27 @@ export type TravelMatch = {
   other: Charge[];
   /** Nearly the same amount: a fee, a small refund, or a rounded entry. */
   close: Charge[];
+  /** Two transactions at one merchant that add up to it exactly: a split, or a charge less a refund. */
+  pairs: { main: Charge; extra: Charge }[];
+};
+/** An expense with its card charge, and any refund or second charge added to it. */
+export type TravelMatched = {
+  expense: TravelExpense;
+  main: Charge;
+  extras: Charge[];
+  /** What the transactions come to; this is what counts as spent. */
+  total: number;
+  /** Refunds and charges worth offering to add, best first. */
+  suggestions: Charge[];
 };
 export type TravelStatus = {
   configured: boolean;
+  /** When the travel budget was last read. */
+  synced_at: string | null;
   people: TravelPerson[];
   person_id: number | null;
   matches: TravelMatch[];
-  matched: number;
+  matched: TravelMatched[];
 };
 export type TravelTogether = {
   configured: boolean;
@@ -68,7 +89,14 @@ export type TravelTogether = {
 
 export const travelConfigured = () => Boolean(process.env.TRAVEL_DATABASE_URL);
 
-export function matchCharges(expenses: TravelExpense[], charges: Charge[]): TravelMatch[] {
+/** First word of the merchant, enough to tie a refund to its charge. */
+const merchantOf = (c: Charge) => merchantKey(c.description).split(" ")[0];
+const cents = (n: number) => Math.round(n * 100);
+const daysApart = (a: Charge, b: Charge) => Math.abs(Date.parse(a.date) - Date.parse(b.date)) / 86_400_000;
+
+/** `txs` are the free transactions, refunds (negative) included. */
+export function matchCharges(expenses: TravelExpense[], txs: Charge[]): TravelMatch[] {
+  const charges = txs.filter((c) => c.amount > 0);
   return expenses.map((expense) => {
     const [y, m] = expense.month.split("-").map(Number);
     const day = (month: number, d: number) => new Date(Date.UTC(y, month, d)).toISOString().slice(0, 10);
@@ -91,6 +119,24 @@ export function matchCharges(expenses: TravelExpense[], charges: Charge[]): Trav
               .filter((c) => off(c) >= 0.005 && off(c) <= expense.amount * CLOSE_SHARE)
               .sort((a, b) => off(a) - off(b))
               .slice(0, CLOSE_MAX_SHOWN),
+      pairs: same.length
+        ? []
+        : near
+            .flatMap((main) =>
+              txs
+                .filter(
+                  (extra) =>
+                    extra.id !== main.id &&
+                    // Two charges: list the pair once, larger first.
+                    (extra.amount < main.amount || (extra.amount === main.amount && extra.id > main.id)) &&
+                    cents(main.amount) + cents(extra.amount) === cents(expense.amount) &&
+                    merchantOf(main) !== "" &&
+                    merchantOf(extra) === merchantOf(main) &&
+                    daysApart(main, extra) <= PAIR_DAYS
+                )
+                .map((extra) => ({ main, extra }))
+            )
+            .slice(0, CLOSE_MAX_SHOWN),
     };
   });
 }
@@ -109,6 +155,9 @@ function sureMatches(matches: TravelMatch[]): { expense_id: number; transaction_
   const inMonth = count((m) => m.likely);
   const anywhere = count((m) => [...m.likely, ...m.other]);
   return matches.flatMap((m) => {
+    // Marked as a gift card, points or credit: you've already said it isn't one.
+    // A pending payment is waiting for exactly this.
+    if (m.expense.paid_with && m.expense.paid_with !== "pending") return [];
     const c =
       m.likely.length === 1 && inMonth.get(m.likely[0].id) === 1
         ? m.likely[0]
@@ -137,10 +186,10 @@ export type RelationshipSpending = {
   connected: boolean;
   /** You've said which person you are, so charges can be matched. */
   person_set: boolean;
-  /** Your expenses with a flagged card charge: its day and category, the amount you logged. */
+  /** Your expenses with a flagged card charge: its day and category, and what the transactions came to. */
   charges: { date: string; amount: number; category_id: number | null }[];
   /** Your other expenses there: gift cards, cash, anything with no flagged charge. */
-  unmatched: { month: string; amount: number }[];
+  unmatched: { month: string; amount: number; paid_with: PaidWith | null }[];
   /** Your credits logged there (negative): vouchers, benefits. Often on no card statement. */
   credits: { month: string; amount: number }[];
 };
@@ -151,7 +200,11 @@ export async function getRelationshipSpending(): Promise<RelationshipSpending> {
   const [together, rs] = await Promise.all([
     getTravelTogether(),
     db.execute(
-      `SELECT t.date, e.amount, e.person_id, t.category_id FROM travel_links l
+      `SELECT t.date, e.person_id, t.category_id,
+              t.amount + COALESCE((SELECT SUM(x.amount) FROM travel_extra_links xl
+                                   JOIN transactions x ON x.id = xl.transaction_id
+                                   WHERE xl.expense_id = l.expense_id), 0) AS amount
+       FROM travel_links l
        JOIN travel_expenses e ON e.id = l.expense_id
        JOIN transactions t ON t.id = l.transaction_id
        WHERE t.is_card_credit = 0 ORDER BY t.date`
@@ -167,7 +220,7 @@ export async function getRelationshipSpending(): Promise<RelationshipSpending> {
     })),
     unmatched: together.expenses
       .filter((e) => e.person_id === together.person_id && e.amount > 0 && !e.matched)
-      .map((e) => ({ month: e.month, amount: e.amount })),
+      .map((e) => ({ month: e.month, amount: e.amount, paid_with: e.paid_with })),
     credits: together.expenses
       .filter((e) => e.person_id === together.person_id && e.amount < 0)
       .map((e) => ({ month: e.month, amount: e.amount })),
@@ -236,7 +289,8 @@ export async function getTravelTogether(): Promise<TravelTogether> {
     // A link to a charge since deleted doesn't count.
     db.execute(
       `SELECT e.*, EXISTS (SELECT 1 FROM travel_links l JOIN transactions t ON t.id = l.transaction_id
-                           WHERE l.expense_id = e.id) AS matched
+                           WHERE l.expense_id = e.id) AS matched,
+              (SELECT m.paid_with FROM travel_marks m WHERE m.expense_id = e.id) AS paid_with
        FROM travel_expenses e ORDER BY e.month DESC, e.id DESC`
     ),
     db.execute({ sql: "SELECT key, value FROM settings WHERE key IN (?, ?)", args: [PERSON_KEY, SYNCED_KEY] }),
@@ -259,37 +313,81 @@ export async function getTravelTogether(): Promise<TravelTogether> {
       notes: String(r.notes),
       trip: r.trip == null ? null : String(r.trip),
       matched: Number(r.matched) === 1,
+      paid_with: isPaidWith(r.paid_with) ? r.paid_with : null,
     })),
   };
 }
 
-/** Your unmatched expenses with the charges each could be. */
+/** Refunds and charges to offer for an expense that has its main charge. */
+function suggestExtras(expense: TravelExpense, main: Charge, total: number, free: Charge[]): Charge[] {
+  const gap = cents(expense.amount) - cents(total);
+  const same = (c: Charge) => merchantOf(main) !== "" && merchantOf(c) === merchantOf(main);
+  const rank = (c: Charge) => (cents(c.amount) === gap && gap !== 0 ? 0 : same(c) ? 1 : 2);
+  const off = (c: Charge) => Math.abs(cents(c.amount) - gap);
+  return free
+    .filter((c) => daysApart(main, c) <= 365)
+    // A refund can be from anywhere; a second charge has to be plausible.
+    .filter((c) => c.amount < 0 || same(c) || cents(c.amount) === gap)
+    .sort((a, b) => rank(a) - rank(b) || off(a) - off(b))
+    .slice(0, SUGGESTIONS_SHOWN);
+}
+
+/** Your expenses: the ones with a card charge, and the rest with what each could be. */
 export async function getTravelStatus(): Promise<TravelStatus> {
-  const { configured, people, person_id, expenses } = await getTravelTogether();
+  const { configured, synced_at, people, person_id, expenses } = await getTravelTogether();
   const mine = expenses.filter((e) => e.person_id === person_id && e.amount > 0);
   const db = await getDb();
-  const txs = await db.execute(
-    `SELECT t.id, t.date, t.description, t.amount, c.name AS card, COALESCE(sc.name, 'Uncategorized') AS category
-     FROM transactions t JOIN credit_cards c ON c.id = t.card_id
-     LEFT JOIN spending_categories sc ON sc.id = t.category_id
-     WHERE t.amount > 0 AND t.is_card_credit = 0
-       AND t.id NOT IN (SELECT l.transaction_id FROM travel_links l JOIN travel_expenses e ON e.id = l.expense_id)
-     ORDER BY t.date, t.id`
+  const [txs, links, extraLinks] = await Promise.all([
+    // Card benefit credits are left out: those are logged as credits there.
+    db.execute(
+      `SELECT t.id, t.date, t.description, t.amount, c.name AS card, COALESCE(sc.name, 'Uncategorized') AS category
+       FROM transactions t JOIN credit_cards c ON c.id = t.card_id
+       LEFT JOIN spending_categories sc ON sc.id = t.category_id
+       WHERE t.amount != 0 AND t.is_card_credit = 0
+       ORDER BY t.date, t.id`
+    ),
+    db.execute("SELECT l.expense_id, l.transaction_id FROM travel_links l JOIN travel_expenses e ON e.id = l.expense_id"),
+    db.execute(
+      `SELECT x.expense_id, x.transaction_id FROM travel_extra_links x
+       JOIN travel_links l ON l.expense_id = x.expense_id JOIN travel_expenses e ON e.id = x.expense_id`
+    ),
+  ]);
+  const all = new Map<number, Charge>(
+    txs.rows.map((r) => [
+      Number(r.id),
+      {
+        id: Number(r.id),
+        date: String(r.date),
+        description: String(r.description),
+        amount: Number(r.amount),
+        card: String(r.card),
+        category: String(r.category),
+      },
+    ])
   );
-  const charges = txs.rows.map((r) => ({
-    id: Number(r.id),
-    date: String(r.date),
-    description: String(r.description),
-    amount: Number(r.amount),
-    card: String(r.card),
-    category: String(r.category),
-  }));
+  const mainOf = new Map(links.rows.map((r) => [Number(r.expense_id), Number(r.transaction_id)]));
+  const extrasOf = new Map<number, number[]>();
+  for (const r of extraLinks.rows) {
+    const id = Number(r.expense_id);
+    extrasOf.set(id, [...(extrasOf.get(id) ?? []), Number(r.transaction_id)]);
+  }
+  const used = new Set([...mainOf.values(), ...[...extrasOf.values()].flat()]);
+  const free = [...all.values()].filter((c) => !used.has(c.id));
+  const matched = mine.flatMap((expense): TravelMatched[] => {
+    const main = all.get(mainOf.get(expense.id) ?? -1);
+    if (!main) return [];
+    const extras = (extrasOf.get(expense.id) ?? []).flatMap((id) => all.get(id) ?? []);
+    const total = [main, ...extras].reduce((s, c) => s + cents(c.amount), 0) / 100;
+    return [{ expense, main, extras, total, suggestions: suggestExtras(expense, main, total, free) }];
+  });
+  const done = new Set(matched.map((m) => m.expense.id));
   return {
     configured,
+    synced_at,
     people,
     person_id,
-    matches: matchCharges(mine.filter((e) => !e.matched), charges),
-    matched: mine.filter((e) => e.matched).length,
+    matches: matchCharges(mine.filter((e) => !done.has(e.id)), free),
+    matched,
   };
 }
 
@@ -315,13 +413,43 @@ export async function linkCharges(links: { expense_id: number; transaction_id: n
               WHERE e.id = ? AND t.id = ? AND t.is_card_credit = 0`,
         args: [l.expense_id, l.transaction_id],
       },
+      // A new main charge starts clean, and a card charge isn't a gift card.
+      { sql: "DELETE FROM travel_extra_links WHERE expense_id = ? OR transaction_id = ?", args: [l.expense_id, l.transaction_id] },
+      { sql: "DELETE FROM travel_marks WHERE expense_id = ?", args: [l.expense_id] },
     ]),
     "write"
   );
   return null;
 }
 
-/** Take the flag off a charge, and keep the automatic match from restoring it. */
+/** Add a refund or second charge to an expense that has its main charge. */
+export async function addExtra(expenseId: number, transactionId: number): Promise<string | null> {
+  const db = await getDb();
+  const rs = await db.execute({
+    sql: `INSERT OR IGNORE INTO travel_extra_links (transaction_id, expense_id)
+          SELECT t.id, l.expense_id FROM transactions t, travel_links l
+          WHERE t.id = ? AND l.expense_id = ? AND t.is_card_credit = 0
+            AND t.id NOT IN (SELECT transaction_id FROM travel_links)`,
+    args: [transactionId, expenseId],
+  });
+  return rs.rowsAffected ? null : "That transaction can't be added to this expense";
+}
+
+/** Say how an expense with no card charge was paid; null clears it. */
+export async function markPaidWith(expenseId: number, paidWith: PaidWith | null): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    paidWith
+      ? {
+          sql: `INSERT INTO travel_marks (expense_id, paid_with) VALUES (?, ?)
+                ON CONFLICT(expense_id) DO UPDATE SET paid_with = excluded.paid_with`,
+          args: [expenseId, paidWith],
+        }
+      : { sql: "DELETE FROM travel_marks WHERE expense_id = ?", args: [expenseId] }
+  );
+}
+
+/** Take the flag off a charge (its extras go with it), and keep the automatic match from restoring it. */
 export async function unlinkCharge(transactionId: number): Promise<void> {
   const db = await getDb();
   await db.batch(
@@ -330,6 +458,11 @@ export async function unlinkCharge(transactionId: number): Promise<void> {
         sql: `INSERT OR IGNORE INTO travel_unlinks (expense_id, transaction_id)
               SELECT expense_id, transaction_id FROM travel_links WHERE transaction_id = ?`,
         args: [transactionId],
+      },
+      {
+        sql: `DELETE FROM travel_extra_links WHERE transaction_id = ?
+              OR expense_id IN (SELECT expense_id FROM travel_links WHERE transaction_id = ?)`,
+        args: [transactionId, transactionId],
       },
       { sql: "DELETE FROM travel_links WHERE transaction_id = ?", args: [transactionId] },
     ],

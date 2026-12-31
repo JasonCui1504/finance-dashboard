@@ -157,7 +157,8 @@ export default function CardCreditMeters({
         {partialYear && (
           <p className="w-full text-[11px] text-faint">
             Counted from your first recorded net worth ({shortDay(trackedFrom)}): credits split by half-year or month
-            leave out the ones that ended before then. Full amounts from Jan 1.
+            leave out the ones that ended before then, except hand-logged ones, which start in September. Full amounts
+            from Jan 1.
           </p>
         )}
       </div>
