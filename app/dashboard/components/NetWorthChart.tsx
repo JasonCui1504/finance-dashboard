@@ -3,16 +3,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "./format";
 import {
-  Assumptions,
+  ChangeBreakdown,
   GoalPanel,
+  WhatIfs,
   effective,
+  spendModel,
   valueAfter,
+  type Breakdown,
   type Goal,
   type Overrides,
   type Projection,
+  type Scenario,
 } from "./NetWorthPanels";
 
 type Point = { date: string; value: number };
+/** Running totals of what moved net worth (lib/finance/smoothed.ts). */
+type Flow = { date: string; earned: number; spent: number; invested: number };
 
 type Mode = "actual" | "smoothed";
 
@@ -96,8 +102,7 @@ function rangeStats(points: Point[]) {
     from: first.date,
     change,
     changePct: ratio != null ? (ratio - 1) * 100 : null,
-    perMonth: paced ? change / months : null,
-    growth: paced && ratio != null ? (Math.pow(ratio, 1 / months) - 1) * 100 : null,
+    months: paced ? months : null,
   };
 }
 
@@ -154,6 +159,7 @@ export default function NetWorthChart({
   data,
   smoothed,
   exRetirement = null,
+  flows = [],
   projection,
   goal: savedGoal = null,
   cash = null,
@@ -164,6 +170,8 @@ export default function NetWorthChart({
   smoothed?: Point[];
   /** Both lines again without retirement, same dates as `data`. */
   exRetirement?: { actual: Point[]; smoothed: Point[] } | null;
+  /** Same dates as `data`; empty when pay or bank balances aren't known. */
+  flows?: Flow[];
   projection?: Projection | null;
   goal?: Goal | null;
   /** Bank cash today, for an emergency-fund goal. */
@@ -172,7 +180,13 @@ export default function NetWorthChart({
 }) {
   const [overrides, setOverrides] = useState<Overrides>({});
   const [goal, setGoal] = useState<Goal | null>(savedGoal);
+  const [months, setMonths] = useState<{ from: string; to: string } | null>(null);
+  const [scenario, setScenario] = useState<Scenario>("budget");
   const eff = projection ? effective(projection, overrides) : null;
+  const model = projection ? spendModel(projection, months) : null;
+  // The what-if the dashed line follows.
+  const byMonths = scenario === "months" && model != null;
+  const rate = eff ? (byMonths ? eff.pay - model.avg : eff.perMonth) : 0;
   const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("90");
   const [mode, setMode] = useState<Mode>("smoothed");
   const [hover, setHover] = useState<number | null>(null);
@@ -197,7 +211,7 @@ export default function NetWorthChart({
     smooth && projection && points.length > 1
       ? Math.max(14, Math.min(183, Math.round((points.length - 1) / 3)))
       : 0;
-  const projAt = (days: number) => (eff ? valueAfter(points[points.length - 1].value, eff, days) : 0);
+  const projAt = (days: number) => (eff ? valueAfter(points[points.length - 1].value, eff, days, rate) : 0);
   const projEnd = ahead && eff ? projAt(ahead) : null;
   // The goal line shows when it's near enough not to flatten the chart.
   const goalValue = goal?.type === "networth" ? goal.amount : null;
@@ -248,9 +262,9 @@ export default function NetWorthChart({
           }).join("")
         : null;
     return { x, xh, y, histFrac, path, exPath, area, projPath, goalY: near ? y(goalValue!) : null, ticks: niceTicks(lo, hi) };
-    // projAt reads eff, which the deps below cover.
+    // projAt reads eff and rate, which the deps below cover.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [samples, exSamples, projEnd, ahead, points, goalValue, eff?.perMonth, eff?.growth, eff?.invest]);
+  }, [samples, exSamples, projEnd, ahead, points, goalValue, rate, eff?.growth, eff?.invest]);
 
   if (!geom || points.length < 2) {
     return (
@@ -272,14 +286,18 @@ export default function NetWorthChart({
 
   const last = points[points.length - 1];
   const stats = rangeStats(points);
-  // A month ahead on the dashed line's numbers, what-if edits included. Starts
-  // from the smoothed value in both modes, as the dashed line does.
-  const projFrom = (canSmooth ? smoothed! : data)[data.length - 1].value;
-  const monthlyRate = (perMonth?: number) =>
-    eff && projFrom > 0 ? (valueAfter(projFrom, eff, DAYS_PER_MONTH, perMonth) / projFrom - 1) * 100 : null;
-  const projRate = monthlyRate();
-  const paceRate =
-    eff && projection && projection.recentSpend > 0 ? monthlyRate(eff.pay - projection.recentSpend) : null;
+  // Pay − spending + investments over the range. Always measured against the
+  // smoothed line: on the actual one, paydays and card payments move it too.
+  const breakdown: Breakdown | null = (() => {
+    if (!canSmooth || flows.length !== data.length) return null;
+    const i = data.length - points.length;
+    const [a, b] = [flows[i], flows[flows.length - 1]];
+    const earned = b.earned - a.earned;
+    const spent = b.spent - a.spent;
+    const invested = b.invested - a.invested;
+    const saved = earned - spent + invested;
+    return { earned, spent, invested, saved, other: smoothed![data.length - 1].value - smoothed![i].value - saved };
+  })();
   const projected = hover != null && hover > points.length - 1;
   const h: Point | null =
     hover == null
@@ -332,38 +350,37 @@ export default function NetWorthChart({
           ))}
         </div>
         <dl className="grid w-full grid-cols-2 gap-2 sm:ml-auto sm:flex sm:w-auto">
-          <Stat
-            label={`Since ${fmtDay(stats.from, false)}`}
-            value={signedUSD(stats.change)}
-            sub={stats.changePct != null ? `(${fmtPct(stats.changePct, 1)})` : undefined}
-            sign={stats.change}
-            title={`${smooth ? "Smoothed" : "Actual"} ${label.toLowerCase()} since ${fmtDay(stats.from)}`}
-          />
-          {stats.perMonth != null && (
+          {breakdown ? (
+            <Stat
+              label={`You saved since ${fmtDay(stats.from, false)}`}
+              value={signedUSD(breakdown.saved)}
+              sign={breakdown.saved}
+              title="Pay earned − bills and card spending + change in investments. Reimbursements and transfers aren't counted."
+            />
+          ) : (
+            <Stat
+              label={`Since ${fmtDay(stats.from, false)}`}
+              value={signedUSD(stats.change)}
+              sub={stats.changePct != null ? `(${fmtPct(stats.changePct, 1)})` : undefined}
+              sign={stats.change}
+              title={`${smooth ? "Smoothed" : "Actual"} ${label.toLowerCase()} since ${fmtDay(stats.from)}`}
+            />
+          )}
+          {stats.months != null && (
             <Stat
               label="Per month"
-              value={signedUSD(stats.perMonth)}
-              sign={stats.perMonth}
-              title="Average per month: the change divided by the months in this range"
+              value={signedUSD((breakdown?.saved ?? stats.change) / stats.months)}
+              sign={breakdown?.saved ?? stats.change}
+              title="The amount beside this, divided by the months in this range"
             />
           )}
-          {stats.growth != null && (
-            <Stat
-              label="Growth"
-              value={`${fmtPct(stats.growth, 1)} / mo`}
-              sign={stats.growth}
-              title="Compound monthly growth over this range: money you saved as well as market gains"
-            />
-          )}
-          {projRate != null && (
+          {eff && (
             <Stat
               italic
-              label="Projected"
-              value={`${fmtPct(projRate, 1)} / mo`}
-              sign={projRate}
-              title={`Projected growth next month if you stay on budget: take-home − bills − budgets, plus any investment growth you enter below.${
-                paceRate != null ? ` At your average month's spending: ${fmtPct(paceRate, 1)} / mo.` : ""
-              }`}
+              label={byMonths ? `If you spend like ${model.label}` : "If you stick to your budget"}
+              value={`${signedUSD(rate)} a month`}
+              sign={rate}
+              title="The what-if the dashed line follows. Change it under the chart."
             />
           )}
         </dl>
@@ -374,7 +391,7 @@ export default function NetWorthChart({
           <>
             {fmtDay(h.date)}
             {" · "}
-            {projected && <span className="text-faint">on budget </span>}
+            {projected && <span className="text-faint">{byMonths ? `spending like ${model.label} ` : "on budget "}</span>}
             <span className="text-prose">{fmtUSD(h.value)}</span>
             {hActual != null && <span className="text-faint"> · actual {fmtUSD(hActual)}</span>}
             {hEx && (
@@ -451,7 +468,7 @@ export default function NetWorthChart({
               fill={PROJ}
               style={{ fontVariantNumeric: "tabular-nums" }}
             >
-              On budget: {shortUSD(projEnd)}
+              {byMonths ? `Like ${model.label}` : "On budget"}: {shortUSD(projEnd)}
             </text>
           </g>
         )}
@@ -546,13 +563,31 @@ export default function NetWorthChart({
           </g>
         )}
       </svg>
-      {smooth && <Assumptions projection={projection ?? null} eff={eff} overrides={overrides} setOverrides={setOverrides} />}
+      {(breakdown || (projection && eff)) && (
+        <div className="mt-4 grid gap-4 border-t border-line pt-4 md:grid-cols-2">
+          {breakdown && <ChangeBreakdown breakdown={breakdown} since={fmtDay(stats.from, false)} />}
+          {projection && eff && (
+            <WhatIfs
+              projection={projection}
+              eff={eff}
+              overrides={overrides}
+              setOverrides={setOverrides}
+              model={model}
+              setMonths={setMonths}
+              scenario={scenario}
+              setScenario={setScenario}
+              goal={goal}
+              netWorthNow={(canSmooth ? smoothed! : data)[data.length - 1].value}
+              cash={cash}
+            />
+          )}
+        </div>
+      )}
       <GoalPanel
         goal={goal}
         onSaved={setGoal}
         netWorthNow={(canSmooth ? smoothed! : data)[data.length - 1].value}
         cash={cash}
-        eff={eff}
         recentSpend={projection?.recentSpend ?? 0}
       />
     </div>

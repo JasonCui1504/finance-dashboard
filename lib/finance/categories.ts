@@ -22,7 +22,6 @@ export const DEFAULT_CATEGORIES = [
   { slug: "groceries", name: "Groceries", group: "essentials" },
   { slug: "getting_around", name: "Getting around", group: "essentials" },
   { slug: "health", name: "Health", group: "essentials" },
-  { slug: "personal_care", name: "Personal care", group: "essentials" },
   { slug: "household", name: "Home & household", group: "essentials" },
   { slug: "flights", name: "Flights", group: "travel" },
   { slug: "trains_buses", name: "Trains & buses", group: "travel" },
@@ -81,7 +80,7 @@ const RULES: [RegExp, CategorySlug][] = [
   [/netflix|spotify|\bhulu\b|disney ?\+|disney plus|hbo|max\.com|youtube premium|patreon|prime video|amazon prime|icloud|apple\.com\/bill|apple music|dropbox|\bnyt\b|new york times|substack|audible|adobe|github|notion|openai|chatgpt|anthropic|claude\.ai|peloton|\bgym\b|fitness|equinox|classpass|alltrails|blink device|blink fitness|uber one|dashpass/i, "subscriptions"],
   [/whole foods|trader joe|safeway|kroger|costco|aldi|grocer|supermarket|wegmans|publix|h-?e-?b|sprouts|instacart|99 ranch|h ?mart|ralphs|vons|albertsons|food lion|stop & shop|meijer|grocery outlet|lucky supermarket|smart & final|king soopers|niemann|fred meyer|harris teeter|giant eagle|hy-?vee|winco|food 4 less|save mart|nob hill|raley|giant food|\bgiant\b|\blidl\b|\bmarket\b|\bmart\b/i, "groceries"],
   [/pharmacy|\bcvs\b|walgreens|rite aid|medical|clinic|doctor|dental|dentist|hospital|optometr|kaiser|one medical|labcorp|quest diag|urgent care|physical therap|chiropract|lemonaid|\bhealth\b|therapy|counseling|vision|eyewear|warby parker/i, "health"],
-  [/barber|haircut|hair salon|\bsalon\b|great clips|supercuts|sport clips|\bspa\b|massage|\bnails?\b|sephora|\bulta\b|bath & body|\blush\b|wax(ing)? center|european wax|drybar|cosmetic|beauty/i, "personal_care"],
+  [/barber|haircut|hair salon|\bsalon\b|great clips|supercuts|sport clips|\bspa\b|massage|\bnails?\b|sephora|\bulta\b|bath & body|\blush\b|wax(ing)? center|european wax|drybar|cosmetic|beauty/i, "health"],
   [/restaurant|caf[eé]|coffee|starbucks|mcdonald|chipotle|doordash|uber\W*eats|grubhub|dining|pizza|sushi|grill|taco|deli|bakery|dunkin|panera|jamba|smoothie|juice|burger king|\bkfc\b|wendy|popeyes|chick-?fil|shake shack|five guys|in-?n-?out|cava|sweetgreen|panda express|noodle|ramen|\bpho\b|eatery|kitchen|brewery|\bbar\b|bistro|\bwok\b|wings?\b|wngs|pinkberry|jack in the b|froyo|yogurt|boba|ice cream|creamery|cantina|\bbbq\b|\bfoods? llc|poke|chicken|bibibop|dolcezza|tresidder/i, "dining"],
   [/\buber\b|\blyft\b|shell|chevron|exxon|mobil|\barco\b|valero|\bgas\b|fuel|parking|transit|\bmetro\b|\bbart\b|clipper|\btoll|fastrak|e-?z ?pass|caltrain|\bdidi\b|\bgrab\b|\bmtr\b|\bmrt\b|subway station|car wash|jiffy lube|auto repair|circle k|quiktrip|\bqt \d|wawa|sheetz|speedway|racetrac|sunoco|citgo|ventra|\blime\b|\bbird\b|royal farms|smartrip|wmata|charmpass/i, "getting_around"],
   [/gofundme|donat|charit|red cross|unicef|wikimedia|actblue|winred|1-?800-?flowers|\bftd\b|florist|flowers|edible arrangement|gift card|giftcard|tithe|salvation army/i, "gifts"],
@@ -121,8 +120,7 @@ export function issuerSlug(raw: string | null | undefined): CategorySlug | null 
   if (/grocery|groceries|supermarket/.test(s)) return "groceries";
   if (/dining|restaurant|food|\bbar\b/.test(s)) return "dining";
   if (/gas|fuel|automotive|transportation|transit|parking/.test(s)) return "getting_around";
-  if (/personal care|beauty/.test(s)) return "personal_care";
-  if (/health|medical|pharmacy|drug/.test(s)) return "health";
+  if (/personal care|beauty|health|medical|pharmacy|drug/.test(s)) return "health";
   if (/gift|donation|charit/.test(s)) return "gifts";
   if (/education|tuition/.test(s)) return "education";
   if (/government|\btax/.test(s)) return "taxes";

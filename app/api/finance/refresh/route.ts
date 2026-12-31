@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { requireSession } from "../../../../lib/finance/api";
+import { recordRefresh } from "../../../../lib/finance/queries";
 import { runDailySnapshot } from "../../../../lib/finance/snapshot";
 import { syncTravel } from "../../../../lib/finance/travel";
 
@@ -15,6 +16,7 @@ export async function GET(request: NextRequest) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
   const result = await runDailySnapshot();
+  await recordRefresh("auto");
   // A travel budget that can't be reached never fails the price refresh.
   await syncTravel().catch((err) => console.error("Travel budget sync failed", err));
   return Response.json(result);
@@ -25,5 +27,6 @@ export async function POST(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
   const result = await runDailySnapshot();
+  await recordRefresh("manual");
   return Response.json(result);
 }

@@ -44,7 +44,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     }
     let benefit: number | null = null;
     if (b.is_card_credit) {
-      const benefits = await db.execute("SELECT id, card_id, name FROM card_benefits");
+      const benefits = await db.execute("SELECT id, card_id, name FROM card_benefits WHERE off_statement = 0");
       benefit =
         (rs.rows[0].benefit_id == null ? null : Number(rs.rows[0].benefit_id)) ??
         matchBenefit(

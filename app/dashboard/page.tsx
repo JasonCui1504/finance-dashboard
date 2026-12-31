@@ -13,7 +13,6 @@ import {
   getBenefitProgress,
   getCardCreditsForYear,
   getCategorySpendByMonth,
-  getCategorySpendForMonth,
   getUntaggedCardCredits,
   listCardBenefits,
   getLatestPrices,
@@ -21,10 +20,10 @@ import {
   getMonthlySpending,
   getLastTransactionDate,
   monthPace,
+  getLastRefresh,
   getSettings,
   getSnapshotHistory,
   listAccounts,
-  CARD_CREDITS,
   listBillPayments,
   listBills,
   listCds,
@@ -39,7 +38,7 @@ import {
 } from "../../lib/finance/queries";
 import { summarizePaychecks } from "../../lib/finance/paychecks";
 import { summarizeTax } from "../../lib/finance/tax";
-import { smoothNetWorth, steadyMonthlyPay, STATEMENT_PAY_DAYS } from "../../lib/finance/smoothed";
+import { netWorthFlows, smoothNetWorth, steadyMonthlyPay } from "../../lib/finance/smoothed";
 import { getTaxonomy, listSpendingBudgets } from "../../lib/finance/taxonomy";
 import { getGoal } from "../../lib/finance/goal";
 import { getBriefDismissals, getLatestBrief, localDate } from "../../lib/finance/brief";
@@ -54,6 +53,7 @@ import HoldingsTreemap from "./components/HoldingsTreemap";
 import IncomeChart from "./components/IncomeChart";
 import NetWorthChart from "./components/NetWorthChart";
 import AllocationDonut from "./components/AllocationDonut";
+import { refreshLabel } from "../../lib/finance/refreshLabel";
 import CardCreditMeters from "./components/CardCreditMeters";
 import MonthlyCredits from "./components/MonthlyCredits";
 import CdLadder from "./components/CdLadder";
@@ -64,7 +64,7 @@ import { getDataHealth } from "../../lib/finance/dataHealth";
 import SubscriptionsSection from "./components/SubscriptionsSection";
 import StatTile from "./components/StatTile";
 import WarningBanner from "./components/WarningBanner";
-import { DELTA_DOWN, DELTA_UP, fmtDate, fmtPct, fmtUSD, SERIES } from "./components/format";
+import { DELTA_DOWN, DELTA_UP, fmtDate, fmtUSD, SERIES } from "./components/format";
 
 export const metadata = { title: "Dashboard" };
 
@@ -157,7 +157,6 @@ export default async function DashboardPage() {
     cards,
     monthlySpending,
     cardSpendThisMonth,
-    categorySpend,
     categorySpendByMonth,
     settings,
     cardCredits,
@@ -174,6 +173,7 @@ export default async function DashboardPage() {
     allTransactions,
     spendingBudgets,
     taxonomy,
+    lastRefresh,
   ] = await Promise.all([
     getLatestSnapshot(),
     getSnapshotHistory(),
@@ -185,7 +185,6 @@ export default async function DashboardPage() {
     listCreditCards(),
     getMonthlySpending(12),
     getCardSpendForMonth(thisMonth),
-    getCategorySpendForMonth(thisMonth),
     getCategorySpendByMonth("group"),
     getSettings(),
     getCardCreditsForYear(thisMonth.slice(0, 4)),
@@ -202,6 +201,7 @@ export default async function DashboardPage() {
     listTransactions(null),
     listSpendingBudgets(),
     getTaxonomy(),
+    getLastRefresh(),
   ]);
 
   // Net-worth categories the user has chosen to show. Everything net-worth
@@ -222,12 +222,6 @@ export default async function DashboardPage() {
   const visibleComponents = COMPONENTS.filter((c) => !hidden.has(c.key));
   const visibleNetWorth = (s: Snapshot) =>
     visibleComponents.reduce((sum, c) => sum + c.of(s), 0);
-
-  // Card credits aren't a spending category, so they can't be the "top" one.
-  const topCategory =
-    categorySpend.find(
-      (c) => c.category !== CARD_CREDITS && c.category !== "Uncategorized" && c.total > 0
-    ) ?? null;
 
   // Bills as logged for this month (feeds this month's total).
   const billName = new Map(bills.map((b) => [b.id, b.name]));
@@ -278,6 +272,7 @@ export default async function DashboardPage() {
     cards,
   };
   const smoothedData = smoothNetWorth(smoothInput);
+  const flows = paychecks.length > 0 ? netWorthFlows(smoothInput) : [];
   // The same lines without retirement, when there's retirement to leave out
   // and something else to show.
   const splitRetirement =
@@ -318,7 +313,6 @@ export default async function DashboardPage() {
           budgetNames: countedBudgets
             .map((b) => (b.category_id != null ? catName.get(b.category_id) : null))
             .filter((n): n is string => Boolean(n)),
-          statementPayDays: STATEMENT_PAY_DAYS,
           // Visible investments today, for an optional growth rate.
           invest: snapshot
             ? (hidden.has("brokerage") ? 0 : snapshot.total_brokerage) +
@@ -360,10 +354,6 @@ export default async function DashboardPage() {
       ? priorMonths.reduce((sum, m) => sum + m.total, 0) / priorMonths.length
       : thisMonthSpend || 0;
   const runwayMonths = avgMonthlySpend > 0 ? cashOnHand / avgMonthlySpend : null;
-  const highestMonth =
-    priorMonths.length > 0
-      ? priorMonths.reduce((a, b) => (b.total > a.total ? b : a))
-      : null;
   // Month-to-date against a whole month's average reads as far under budget
   // early on (and rent lands on the 1st), so compare where the month is
   // heading instead, once statements cover a week of it.
@@ -382,15 +372,27 @@ export default async function DashboardPage() {
   // months. The current month is partial, so measuring against it would
   // flatter the rate early in the month and wreck it late.
   const monthlyTakeHome = tax.monthlyNet > 0 ? tax.monthlyNet : (pay.avgMonthlyNet ?? 0);
-  const savingsRate =
-    monthlyTakeHome > 0 && avgMonthlySpend > 0
-      ? ((monthlyTakeHome - avgMonthlySpend) / monthlyTakeHome) * 100
+  const kept = monthlyTakeHome > 0 && avgMonthlySpend > 0 ? monthlyTakeHome - avgMonthlySpend : null;
+  // Logged paychecks average in bonuses and reimbursements; the net worth
+  // chart's projection uses regular pay. Say so when that changes the answer.
+  const regularKept =
+    kept != null && tax.monthlyNet <= 0 && steadyPay > 0 && monthlyTakeHome - steadyPay > monthlyTakeHome * 0.02
+      ? steadyPay - avgMonthlySpend
       : null;
   const monthName = (m: string) =>
     new Date(m + "-01T00:00:00").toLocaleDateString("en-US", {
       month: "long",
       year: "numeric",
     });
+
+  const shortMonth = (m: string) => monthName(m).slice(0, 3);
+  // The months the average covers, e.g. "Sep–Nov".
+  const spendMonths =
+    priorMonths.length === 0
+      ? null
+      : priorMonths.length === 1
+        ? shortMonth(priorMonths[0].month)
+        : `${shortMonth(priorMonths[0].month)}–${shortMonth(priorMonths[priorMonths.length - 1].month)}`;
 
   const holdingRows = holdings.map((h) => {
     const q = prices.get(h.ticker.toUpperCase());
@@ -587,6 +589,7 @@ export default async function DashboardPage() {
               Last snapshot: {fmtDate(snapshot.date)}
             </p>
           )}
+          <p className="mt-1 text-xs text-faint">{refreshLabel(lastRefresh)}</p>
         </div>
         <div className="flex gap-2">
           <Link
@@ -654,7 +657,14 @@ export default async function DashboardPage() {
               data={chartData}
               smoothed={smoothedData}
               exRetirement={exRetirement}
-              projection={projection && { ...projection, recentSpend: avgMonthlySpend }}
+              flows={flows}
+              projection={
+                projection && {
+                  ...projection,
+                  recentSpend: avgMonthlySpend,
+                  months: priorMonths.map((m) => ({ month: m.month, total: m.total })),
+                }
+              }
               goal={goal}
               cash={hidden.has("bank") ? null : cashOnHand}
             />
@@ -826,98 +836,74 @@ export default async function DashboardPage() {
       )}
 
       {(runwayMonths != null || priorMonths.length > 0) && (
-        <Card title="Cash flow &amp; insights" delay={345}>
-          <div className="grid gap-6 md:grid-cols-[240px_1fr]">
-            <div className="flex flex-col gap-3">
-              {runwayMonths != null && (
-                <div className="rounded-lg border border-line bg-canvas/40 p-4">
-                  <p className="text-xs text-faint">Emergency-fund runway</p>
-                  <p className="mt-1 text-3xl text-prose tabular-nums">
-                    {runwayMonths.toFixed(1)}
-                    <span className="ml-1 text-base text-faint">months</span>
+        <Card title="Saving and spending" delay={345}>
+          <div className="grid gap-3 md:grid-cols-3">
+            {kept != null && (
+              <div className="rounded-lg border border-line bg-canvas/40 p-4">
+                <p className="text-xs text-subtle">
+                  {kept >= 0 ? "What you keep in an average month" : "What you overspend in an average month"}
+                </p>
+                <p
+                  className="mt-1 text-3xl tabular-nums"
+                  style={{ color: kept >= 0 ? DELTA_UP : DELTA_DOWN }}
+                >
+                  {fmtUSD(Math.abs(kept), 0)}
+                </p>
+                <dl className="mt-2 grid grid-cols-[1fr_auto] gap-y-0.5 text-xs text-faint">
+                  <dt>Take-home pay</dt>
+                  <dd className="text-right tabular-nums text-subtle">{fmtUSD(monthlyTakeHome, 0)}</dd>
+                  <dt>Spending{spendMonths && ` (${spendMonths} average)`}</dt>
+                  <dd className="text-right tabular-nums text-subtle">−{fmtUSD(avgMonthlySpend, 0)}</dd>
+                </dl>
+                {regularKept != null && (
+                  <p className="mt-2 border-t border-line pt-2 text-xs text-faint">
+                    That pay includes bonuses and other extras. On regular pay alone you&apos;d{" "}
+                    {regularKept >= 0 ? "keep" : "be short"}{" "}
+                    <span style={{ color: regularKept >= 0 ? DELTA_UP : DELTA_DOWN }}>
+                      {fmtUSD(Math.abs(regularKept), 0)}
+                    </span>{" "}
+                    a month.
                   </p>
-                  <p className="mt-1 text-xs text-faint">
-                    {fmtUSD(cashOnHand)} cash ÷ {fmtUSD(avgMonthlySpend)}/mo avg spend
-                  </p>
-                </div>
-              )}
-              {savingsRate != null && (
-                <div className="rounded-lg border border-line bg-canvas/40 p-4">
-                  <p className="text-xs text-faint">Savings rate</p>
-                  <p
-                    className="mt-1 text-3xl tabular-nums"
-                    style={{ color: savingsRate >= 0 ? DELTA_UP : DELTA_DOWN }}
-                  >
-                    {savingsRate.toFixed(0)}
-                    <span className="ml-0.5 text-base">%</span>
-                  </p>
-                  <p className="mt-1 text-xs text-faint">
-                    {`${fmtUSD(monthlyTakeHome)} take-home − ${fmtUSD(avgMonthlySpend)}/mo avg spend`}
-                  </p>
-                  <p className="mt-0.5 text-xs text-faint">
-                    {savingsRate >= 0
-                      ? `≈ ${fmtUSD(monthlyTakeHome - avgMonthlySpend)}/mo kept`
-                      : `≈ ${fmtUSD(avgMonthlySpend - monthlyTakeHome)}/mo short`}
-                  </p>
-                </div>
-              )}
-            </div>
-            <ul className="flex flex-col justify-center gap-2.5 text-sm">
-              {avgMonthlySpend > 0 && (
-                <li className="flex items-baseline gap-2">
-                  <span className="text-subtle">
-                    Average monthly spend
-                    {priorMonths.length > 0 && (
-                    <span className="ml-1.5 text-xs text-faint">
-                      {priorMonths.length === 1
-                        ? monthName(priorMonths[0].month).split(" ")[0]
-                        : `${monthName(priorMonths[0].month).split(" ")[0].slice(0, 3)}–${monthName(priorMonths[priorMonths.length - 1].month).split(" ")[0].slice(0, 3)}`}
-                    </span>
-                    )}
-                  </span>
-                  <span className="ml-auto text-prose tabular-nums">
-                    {fmtUSD(avgMonthlySpend)}
-                  </span>
-                </li>
-              )}
-              {avgMonthlySpend > 0 && (
-                <li className="flex items-baseline gap-2">
-                  <span className="text-subtle">This month so far</span>
-                  <span className="ml-auto tabular-nums text-subtle">
-                    {fmtUSD(thisMonthSpend)}
-                    {thisVsAvgPct != null ? (
-                      <span
-                        className="ml-1.5"
-                        style={{ color: thisVsAvgPct <= 0 ? DELTA_UP : DELTA_DOWN }}
-                        title={`On pace for ${fmtUSD(thisMonthPace!)} (bills + card spending through ${fmtDate(lastTxDate!)}, projected)`}
-                      >
-                        · pace {fmtPct(thisVsAvgPct, 0)} vs avg
-                      </span>
-                    ) : (
-                      <span className="ml-1.5 text-faint">
-                        · {lastTxDate && lastTxDate.slice(0, 7) === thisMonth ? "under a week of" : "no"} card statements yet
-                      </span>
-                    )}
-                  </span>
-                </li>
-              )}
-              {highestMonth && (
-                <li className="flex items-baseline gap-2">
-                  <span className="text-subtle">Highest month</span>
-                  <span className="ml-auto text-subtle tabular-nums">
-                    {fmtUSD(highestMonth.total)} · {monthName(highestMonth.month)}
-                  </span>
-                </li>
-              )}
-              {topCategory && (
-                <li className="flex items-baseline gap-2">
-                  <span className="text-subtle">Top category this month</span>
-                  <span className="ml-auto text-subtle tabular-nums">
-                    {topCategory.category} · {fmtUSD(topCategory.total)}
-                  </span>
-                </li>
-              )}
-            </ul>
+                )}
+              </div>
+            )}
+            {avgMonthlySpend > 0 && (
+              <div className="rounded-lg border border-line bg-canvas/40 p-4">
+                <p className="text-xs text-subtle">Spent so far in {monthName(thisMonth).split(" ")[0]}</p>
+                <p className="mt-1 text-3xl text-prose tabular-nums">{fmtUSD(thisMonthSpend, 0)}</p>
+                <p className="mt-2 text-xs text-faint">
+                  {thisVsAvgPct != null ? (
+                    <>
+                      Heading for about {fmtUSD(thisMonthPace!, 0)} by month end,{" "}
+                      {Math.abs(thisVsAvgPct) < 1 ? (
+                        "about the same as"
+                      ) : (
+                        <span style={{ color: thisVsAvgPct <= 0 ? DELTA_UP : DELTA_DOWN }}>
+                          {Math.abs(thisVsAvgPct).toFixed(0)}% {thisVsAvgPct < 0 ? "less" : "more"} than
+                        </span>
+                      )}{" "}
+                      your {fmtUSD(avgMonthlySpend, 0)} average. Card spending is in through {fmtDate(lastTxDate!)}.
+                    </>
+                  ) : lastTxDate && lastTxDate.slice(0, 7) === thisMonth ? (
+                    "Less than a week of card spending is in, so it's too early to compare."
+                  ) : (
+                    "No card statements imported for this month yet."
+                  )}
+                </p>
+              </div>
+            )}
+            {runwayMonths != null && (
+              <div className="rounded-lg border border-line bg-canvas/40 p-4">
+                <p className="text-xs text-subtle">If your pay stopped, your cash would last</p>
+                <p className="mt-1 text-3xl text-prose tabular-nums">
+                  {runwayMonths.toFixed(1)}
+                  <span className="ml-1 text-base text-faint">months</span>
+                </p>
+                <p className="mt-2 text-xs text-faint">
+                  {`${fmtUSD(cashOnHand, 0)} in the bank, spending ${fmtUSD(avgMonthlySpend, 0)} a month. CDs and investments aren't counted.`}
+                </p>
+              </div>
+            )}
           </div>
         </Card>
       )}

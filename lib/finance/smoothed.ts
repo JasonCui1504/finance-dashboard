@@ -9,8 +9,8 @@
 //   bank + CDs
 //   + pay earned since the last paycheck, not yet received
 //   + the unused part of this month's rent and other logged bills
-//   − card charges not yet paid off (each statement assumed paid in full
-//     STATEMENT_PAY_DAYS after it closes), leaving out charges refunded in
+//   − card charges not yet paid off (each statement paid in full on the
+//     card's stored payment day), leaving out charges refunded in
 //     full, and estimating each card's spending since its last import
 //
 // and draws straight lines between those days. After the last update it
@@ -19,7 +19,7 @@
 // are: their daily moves are real market changes.
 
 const DAY = 86_400_000;
-/** Typical autopay timing: statement balance paid this many days after closing. */
+/** For a card with no payment day stored: paid this many days after closing. */
 export const STATEMENT_PAY_DAYS = 25;
 
 export type SmoothSnapshot = {
@@ -37,10 +37,11 @@ export type SmoothInput = {
   /** Logged paychecks (take-home), any order. */
   paychecks: { date: string; amount: number }[];
   bills: { id: number; amount: number; start_month: string }[];
-  billPayments: { bill_id: number; month: string; amount: number }[];
+  billPayments: { bill_id: number; month: string; amount: number; paid_early_on: string | null }[];
   /** Every card transaction: charges positive, refunds and credits negative. */
   charges: { date: string; card_id: number; amount: number }[];
-  cards: { id: number; statement_day: number | null }[];
+  /** due_day is the day of the month the card's statement is paid. */
+  cards: { id: number; statement_day: number | null; due_day: number | null }[];
 };
 
 /** Days of a card's latest imports its spending pace is averaged over. */
@@ -169,16 +170,21 @@ export function accrualModel(
   };
   const paidPay = (a: number, d: number) => pay.filter((p) => p.day > a && p.day <= d).reduce((s, p) => s + p.amount, 0);
 
-  // ── Bills: paid on the 1st, used up evenly over the month ──
+  // ── Bills: paid on the 1st (or earlier, if logged ahead), used up evenly over the month ──
   const logged = new Map<string, number>();
   for (const p of input.billPayments) logged.set(p.month, (logged.get(p.month) ?? 0) + p.amount);
   const monthOf = (d: number) => isoOf(d).slice(0, 7);
   const dim = (month: string) => daysInMonth(Number(month.slice(0, 4)), Number(month.slice(5, 7)));
-  const prepaid = (d: number) => {
-    const iso = isoOf(d);
-    const paid = logged.get(iso.slice(0, 7)) ?? 0;
-    return paid * (1 - Number(iso.slice(8, 10)) / dim(iso.slice(0, 7)));
-  };
+  const billsPaid = input.billPayments.map((p) => {
+    const first = dayNum(`${p.month}-01`);
+    return { first, paid: p.paid_early_on ? Math.min(first, dayNum(p.paid_early_on)) : first, days: dim(p.month), amount: p.amount };
+  });
+  /** What's been paid for bills but not used up yet by the end of day `d`. */
+  const prepaid = (d: number) =>
+    billsPaid.reduce((s, b) => {
+      if (d < b.paid || d >= b.first + b.days) return s;
+      return s + b.amount * (d < b.first ? 1 : 1 - (d - b.first + 1) / b.days);
+    }, 0);
   /** What bills cost per day in a month: as logged, else their usual amounts. */
   const billMonth = (month: string) =>
     logged.get(month) ?? input.bills.filter((b) => b.start_month <= month).reduce((s, b) => s + b.amount, 0);
@@ -190,6 +196,16 @@ export function accrualModel(
 
   // ── Cards: a charge is owed from the day it's made until its statement is paid ──
   const closeDay = new Map(input.cards.map((c) => [c.id, c.statement_day]));
+  const payDay = new Map(input.cards.map((c) => [c.id, c.due_day]));
+  /** The card's first payment day after a statement closing on `close`. */
+  const paidOn = (cardId: number, close: number) => {
+    const want = payDay.get(cardId);
+    if (want == null) return close + STATEMENT_PAY_DAYS;
+    const [y, m] = isoOf(close).split("-").map(Number);
+    const inMonth = (yy: number, mm: number) => Date.UTC(yy, mm - 1, Math.min(want, daysInMonth(yy, mm))) / DAY;
+    const same = inMonth(y, m);
+    return same > close ? same : m === 12 ? inMonth(y + 1, 1) : inMonth(y, m + 1);
+  };
   const actual = withoutRefundedPairs(input.charges);
   const all = through ? [...actual, ...estimatedCharges(actual, through)] : actual;
   const charges = all.map((t) => {
@@ -203,7 +219,7 @@ export function accrualModel(
       if (m > 12) [y, m] = [y + 1, 1];
     }
     const close = Date.UTC(y, m - 1, Math.min(want, daysInMonth(y, m))) / DAY;
-    return { day: dayNum(iso), paid: close + STATEMENT_PAY_DAYS, amount: t.amount };
+    return { day: dayNum(iso), paid: paidOn(t.card_id, close), amount: t.amount };
   });
   const unpaidCards = (d: number) => charges.reduce((s, c) => (c.day <= d && c.paid > d ? s + c.amount : s), 0);
   const charged = (a: number, d: number) => charges.reduce((s, c) => (c.day > a && c.day <= d ? s + c.amount : s), 0);
@@ -254,5 +270,33 @@ export function smoothNetWorth(input: SmoothInput): { date: string; value: numbe
         paidPay(da, d) + unpaidPay(d) - unpaidPay(da) - billsAccrued(da, d) - charged(da, d);
     }
     return { date: s.date, value: invest + cash };
+  });
+}
+
+/** Running totals since the first snapshot; subtract two days for a range. */
+export type FlowPoint = { date: string; earned: number; spent: number; invested: number };
+
+/**
+ * What moved net worth, per snapshot day: pay earned, bills and card spending
+ * (counted as on the smoothed line), and the change in what visible
+ * investments are worth, which includes any money moved into them. Empty when
+ * bank balances are hidden, since pay and spending aren't on the line then.
+ */
+export function netWorthFlows(input: SmoothInput): FlowPoint[] {
+  const { include } = input;
+  const snaps = [...input.snapshots].sort((a, b) => a.date.localeCompare(b.date));
+  if (!include.bank || snaps.length === 0) return [];
+  const { unpaidPay, paidPay, billsAccrued, charged } = accrualModel(input, snaps[snaps.length - 1].date);
+  const invest = (s: SmoothSnapshot) =>
+    (include.brokerage ? s.brokerage : 0) + (include.retirement ? s.retirement : 0);
+  const start = dayNum(snaps[0].date);
+  return snaps.map((s) => {
+    const d = dayNum(s.date);
+    return {
+      date: s.date,
+      earned: paidPay(start, d) + unpaidPay(d) - unpaidPay(start),
+      spent: billsAccrued(start, d) + charged(start, d),
+      invested: invest(s) - invest(snaps[0]),
+    };
   });
 }

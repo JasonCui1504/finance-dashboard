@@ -180,19 +180,8 @@ export function foldUnknown(t: Totals, known: Set<string>): Totals {
   return t;
 }
 
-// Merchant rows listed per category; past this, the rest fold into one "Other" row.
-const MAX_MERCHANT_ROWS = 6;
-
-/**
- * Top merchants per category key in [from, to], biggest first. When there are
- * more than MAX_MERCHANT_ROWS, the smallest (refunds included) are summed into
- * a last "Other" row, so the rows still add up to the merchants' net.
- */
-function merchantsFor(
-  rows: MerchantDay[],
-  from: string,
-  to: string
-): Map<string, { name: string; total: number; other?: boolean }[]> {
+/** Every merchant per category key in [from, to], biggest first, refunds last. */
+function merchantsFor(rows: MerchantDay[], from: string, to: string): Map<string, { name: string; total: number }[]> {
   const sums = new Map<string, Map<string, number>>();
   for (const r of rows) {
     if (r.date < from || r.date > to) continue;
@@ -200,20 +189,15 @@ function merchantsFor(
     const m = sums.get(k) ?? sums.set(k, new Map()).get(k)!;
     m.set(r.name, (m.get(r.name) ?? 0) + r.amount);
   }
-  const out = new Map<string, { name: string; total: number; other?: boolean }[]>();
+  const out = new Map<string, { name: string; total: number }[]>();
   for (const [k, m] of sums) {
-    const all = [...m.entries()]
-      .map(([name, total]) => ({ name, total }))
-      .filter((x) => Math.abs(x.total) >= 0.005)
-      .sort((a, b) => b.total - a.total);
-    if (all.length <= MAX_MERCHANT_ROWS) {
-      out.set(k, all);
-      continue;
-    }
-    const shown = all.slice(0, MAX_MERCHANT_ROWS - 1);
-    const rest = all.slice(MAX_MERCHANT_ROWS - 1);
-    const total = rest.reduce((s, x) => s + x.total, 0);
-    out.set(k, [...shown, { name: `Other (${rest.length} merchants)`, total, other: true }]);
+    out.set(
+      k,
+      [...m.entries()]
+        .map(([name, total]) => ({ name, total }))
+        .filter((x) => Math.abs(x.total) >= 0.005)
+        .sort((a, b) => b.total - a.total)
+    );
   }
   return out;
 }

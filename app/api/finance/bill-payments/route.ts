@@ -34,11 +34,15 @@ export async function POST(request: NextRequest) {
   const ids = new Set(known.rows.map((r) => Number(r.id)));
   if (entries.some((e: { bill_id: unknown }) => !ids.has(Number(e.bill_id)))) return badRequest("Unknown bill");
 
+  // Paid before its month starts: remember when, so net worth can count it as
+  // paid ahead. UTC, like snapshot dates. Logging again keeps the first day.
+  const today = new Date().toISOString().slice(0, 10);
+  const early = today < `${b.month}-01` ? today : null;
   await db.batch(
     entries.map((e: { bill_id: unknown; amount: unknown }) => ({
-      sql: `INSERT INTO bill_payments (bill_id, month, amount) VALUES (?, ?, ?)
+      sql: `INSERT INTO bill_payments (bill_id, month, amount, paid_early_on) VALUES (?, ?, ?, ?)
             ON CONFLICT(bill_id, month) DO UPDATE SET amount = excluded.amount`,
-      args: [Number(e.bill_id), b.month, Number(e.amount)],
+      args: [Number(e.bill_id), b.month, Number(e.amount), early],
     })),
     "write"
   );

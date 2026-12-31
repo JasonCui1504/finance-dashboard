@@ -126,6 +126,14 @@ const SCHEMA = [
     sort_order INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  // Uses logged by hand, for benefits that never post to a card statement.
+  `CREATE TABLE IF NOT EXISTS benefit_uses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    benefit_id INTEGER NOT NULL REFERENCES card_benefits(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    amount REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_transactions_card_date
      ON transactions (card_id, date)`,
   `CREATE TABLE IF NOT EXISTS merchant_rules (
@@ -379,6 +387,7 @@ async function migrate(client: Client): Promise<void> {
   await migrateSpendingCategories(client);
   await migrateSpendingCategoriesV3(client);
   await migrateSpendingCategoriesV4(client);
+  await dropPersonalCare(client);
   await fillBenefitCategories(client);
 
   // Bills used to repeat a fixed amount every month from their start month.
@@ -456,11 +465,25 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
     ["card_benefits", "resets", "TEXT NOT NULL DEFAULT 'calendar'"],
     // The spending category a benefit pays back; its credits take it as they post.
     ["card_benefits", "category_id", "INTEGER"],
+    // 1 = added straight to another account (Uber Cash), so it never posts to
+    // the card's statement; its uses are logged by hand in benefit_uses.
+    ["card_benefits", "off_statement", "INTEGER NOT NULL DEFAULT 0"],
     // 'monthly' or 'off' (lib/finance/budgetMode.ts).
     ["spending_groups", "budget_mode", "TEXT NOT NULL DEFAULT 'monthly'"],
     // Day of the month a bill is due, for the upcoming-cash calendar.
     ["bills", "due_day", "INTEGER"],
   ];
+  // The day a bill was paid, when that's before its month starts (January's
+  // rent on Dec 31); null means the 1st. Rows logged ahead before this column
+  // existed take the last bank update, the balance they were first missing from.
+  if (!(await hasColumn(client, "bill_payments", "paid_early_on"))) {
+    await client.execute("ALTER TABLE bill_payments ADD COLUMN paid_early_on TEXT");
+    await client.execute(
+      `UPDATE bill_payments SET paid_early_on =
+         (SELECT date(MAX(balance_updated_at)) FROM accounts WHERE type = 'bank')
+       WHERE month || '-01' > (SELECT date(MAX(balance_updated_at)) FROM accounts WHERE type = 'bank')`
+    );
+  }
   for (const [table, column, type] of columns) {
     if (!(await hasColumn(client, table, column))) {
       await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -573,7 +596,7 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
 const V2_NAMES: Record<string, string> = { household: "Household", fun: "Fun" };
 
 /**
- * The fuller category set (once): a Fees & other group, and Personal care,
+ * The fuller category set (once): a Fees & other group, and
  * trip Food, Tours & activities, Gifts & donations, Education, Card & bank
  * fees and Taxes & government. Categories you renamed, made or deleted stay
  * as they are; a category you already made under one of the new names becomes
@@ -615,7 +638,7 @@ async function migrateSpendingCategoriesV3(client: Client): Promise<void> {
 
   // Categories new in this set. Insurance and the rest of the old set are
   // left alone, so one you deleted stays deleted.
-  const NEW = new Set(["personal_care", "trip_food", "activities", "gifts", "education", "fees", "taxes"]);
+  const NEW = new Set(["trip_food", "activities", "gifts", "education", "fees", "taxes"]);
   const stmts: { sql: string; args: (string | number | null)[] }[] = [];
   for (const c of DEFAULT_CATEGORIES) {
     if (!NEW.has(c.slug) || cats.some((x) => x.slug === c.slug)) continue;
@@ -682,7 +705,7 @@ async function migrateSpendingCategoriesV3(client: Client): Promise<void> {
     order.push({
       sql: "INSERT OR IGNORE INTO dashboard_warnings (text) VALUES (?)",
       args: [
-        "New spending categories: Personal care, trip Food, Tours & activities, Gifts & donations, " +
+        "New spending categories: Trip Food, Tours & activities, Gifts & donations, " +
           "Education, Card & bank fees and Taxes & government. Review and apply the re-sort under " +
           "Manage → Categories to move past transactions into them.",
       ],
@@ -743,6 +766,27 @@ async function migrateSpendingCategoriesV4(client: Client): Promise<void> {
   }
   stmts.push({ sql: "INSERT INTO settings (key, value) VALUES ('spending_categories_v4', '1')", args: [] });
   await client.batch(stmts, "write");
+}
+
+/** Personal care goes (once); anything filed there moves to Health. */
+async function dropPersonalCare(client: Client): Promise<void> {
+  const done = await client.execute("SELECT value FROM settings WHERE key = 'personal_care_removed'");
+  if (done.rows.length) return;
+  const old = "(SELECT id FROM spending_categories WHERE slug = 'personal_care')";
+  const health = "(SELECT id FROM spending_categories WHERE slug = 'health')";
+  const label = "COALESCE((SELECT name FROM spending_categories WHERE slug = 'health'), 'Uncategorized')";
+  await client.batch(
+    [
+      `UPDATE transactions SET category_id = ${health}, category = ${label} WHERE category_id = ${old}`,
+      `UPDATE merchant_rules SET category_id = ${health}, category = ${label} WHERE category_id = ${old}`,
+      `UPDATE bills SET category_id = ${health} WHERE category_id = ${old}`,
+      `UPDATE card_benefits SET category_id = ${health} WHERE category_id = ${old}`,
+      `DELETE FROM spending_budgets WHERE category_id = ${old}`,
+      "DELETE FROM spending_categories WHERE slug = 'personal_care'",
+      "INSERT INTO settings (key, value) VALUES ('personal_care_removed', '1')",
+    ],
+    "write"
+  );
 }
 
 /**

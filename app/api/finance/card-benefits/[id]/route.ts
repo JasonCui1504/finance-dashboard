@@ -36,6 +36,12 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     sql: "UPDATE card_benefits SET name = ?, amount = ?, period = ?, resets = COALESCE(?, resets) WHERE id = ?",
     args: [name, amount, period, resets, id],
   });
+  if (typeof b.off_statement === "boolean") {
+    await db.execute({
+      sql: "UPDATE card_benefits SET off_statement = ? WHERE id = ?",
+      args: [b.off_statement ? 1 : 0, id],
+    });
+  }
   // Absent leaves it as is. Credits already posted follow the new category.
   let moved = 0;
   if ("category_id" in b) {
@@ -57,6 +63,7 @@ export async function DELETE(request: NextRequest, ctx: Ctx) {
   await db.batch(
     [
       { sql: "UPDATE transactions SET benefit_id = NULL WHERE benefit_id = ?", args: [id] },
+      { sql: "DELETE FROM benefit_uses WHERE benefit_id = ?", args: [id] },
       { sql: "DELETE FROM card_benefits WHERE id = ?", args: [id] },
     ],
     "write"

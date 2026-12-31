@@ -115,7 +115,10 @@ type CardBenefit = {
   resets: "calendar" | "anniversary" | "half";
   /** The spending category it pays back; null until picked. */
   category_id: number | null;
+  /** Never posts to a statement (Uber Cash); its uses are logged by hand. */
+  off_statement: boolean;
 };
+type BenefitUse = { id: number; benefit_id: number; date: string; amount: number };
 
 const TABS = [
   "Accounts",
@@ -219,7 +222,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-export default function ManageClient({ seedEnabled }: { seedEnabled: boolean }) {
+export default function ManageClient({ seedEnabled, lastRefresh }: { seedEnabled: boolean; lastRefresh: string }) {
   const router = useRouter();
   const [tab, setTab] = useState<(typeof TABS)[number]>("Accounts");
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -306,7 +309,8 @@ export default function ManageClient({ seedEnabled }: { seedEnabled: boolean }) 
         <Link href="/dashboard" className="text-sm text-faint hover:text-subtle">
           ← Dashboard
         </Link>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <span className="text-xs text-faint">{lastRefresh}</span>
           <button onClick={runRefresh} disabled={busy} className={btnCls}>
             {busy ? "Working…" : "Run refresh now"}
           </button>
@@ -452,6 +456,101 @@ function Row({ children }: { children: React.ReactNode }) {
     <li className="flex flex-wrap items-baseline gap-2 border-t border-line py-2.5 text-sm transition-colors hover:bg-lift/30">
       {children}
     </li>
+  );
+}
+
+/** Logs uses of a benefit that never shows on a statement, and lists them. */
+function BenefitUses({
+  benefit: b,
+  uses,
+  onChange,
+  note,
+}: {
+  benefit: CardBenefit;
+  uses: BenefitUse[];
+  onChange: () => void;
+  note: (kind: "ok" | "err", text: string) => void;
+}) {
+  const suggested = String(b.period === "annual" && b.resets === "half" ? b.amount / 2 : b.amount);
+  const [date, setDate] = useState(() => new Date().toLocaleDateString("en-CA"));
+  const [amount, setAmount] = useState(suggested);
+  const [busy, setBusy] = useState(false);
+
+  async function log(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api("/api/finance/benefit-uses", {
+        method: "POST",
+        body: JSON.stringify({ benefit_id: b.id, date, amount: Number(amount) }),
+      });
+      note("ok", `Logged ${fmtUSD(Number(amount))} of ${b.name}.`);
+      onChange();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(u: BenefitUse) {
+    if (!window.confirm(`Delete the ${fmtUSD(u.amount)} use of ${b.name} on ${u.date}?`)) return;
+    try {
+      await api(`/api/finance/benefit-uses/${u.id}`, { method: "DELETE" });
+      onChange();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  const small = "rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent";
+  return (
+    <div className="flex w-full flex-col gap-2 pl-3">
+      {b.off_statement && (
+        <form onSubmit={log} className="flex flex-wrap items-center gap-2 text-xs text-faint">
+          Used
+          <input
+            required
+            type="number"
+            step="0.01"
+            min="0.01"
+            aria-label={`Amount of ${b.name} used`}
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            className={`${small} w-20`}
+          />
+          on
+          <input
+            required
+            type="date"
+            aria-label={`Date ${b.name} was used`}
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className={small}
+          />
+          <button disabled={busy} className="rounded border border-line px-2 py-1 text-subtle hover:border-accent hover:text-prose disabled:opacity-50">
+            Log use
+          </button>
+        </form>
+      )}
+      {uses.length > 0 && (
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-faint">
+          {uses.map((u) => (
+            <li key={u.id} className="tabular-nums">
+              {u.date} · {fmtUSD(u.amount)}{" "}
+              <button
+                type="button"
+                onClick={() => remove(u)}
+                aria-label={`Delete ${b.name} use on ${u.date}`}
+                className={delBtnCls}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -2549,6 +2648,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     useList<Transaction>("/api/finance/transactions");
   const { items: benefits, reload: reloadBenefits } =
     useList<CardBenefit>("/api/finance/card-benefits");
+  const { items: benefitUses, reload: reloadUses } =
+    useList<BenefitUse>("/api/finance/benefit-uses");
   const { taxonomy } = useTaxonomy();
 
   const [benefitForm, setBenefitForm] = useState({
@@ -2558,6 +2659,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     period: "annual",
     resets: "calendar",
     category_id: null as number | null,
+    off_statement: false,
   });
   const emptyCard = { name: "", issuer: "", statement_day: "", due_day: "", anniversary: "" };
   const [cardForm, setCardForm] = useState(emptyCard);
@@ -2620,6 +2722,19 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
       await api(`/api/finance/card-benefits/${b.id}`, {
         method: "PUT",
         body: JSON.stringify({ name: b.name, amount: b.amount, period: b.period, resets }),
+      });
+      reloadBenefits();
+      touch();
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  async function setBenefitOffStatement(b: CardBenefit, off: boolean) {
+    try {
+      await api(`/api/finance/card-benefits/${b.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: b.name, amount: b.amount, period: b.period, off_statement: off }),
       });
       reloadBenefits();
       touch();
@@ -2729,7 +2844,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
 
   async function addBenefit(e: React.FormEvent) {
     e.preventDefault();
-    if (benefitForm.category_id == null) {
+    if (benefitForm.category_id == null && !benefitForm.off_statement) {
       note("err", "Pick the category this credit pays back.");
       return;
     }
@@ -2742,10 +2857,11 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           amount: Number(benefitForm.amount),
           period: benefitForm.period,
           resets: benefitForm.period === "annual" ? benefitForm.resets : "calendar",
-          category_id: benefitForm.category_id,
+          category_id: benefitForm.off_statement ? null : benefitForm.category_id,
+          off_statement: benefitForm.off_statement,
         }),
       });
-      setBenefitForm({ card_id: benefitForm.card_id, name: "", amount: "", period: "annual", resets: benefitForm.resets, category_id: null });
+      setBenefitForm({ card_id: benefitForm.card_id, name: "", amount: "", period: "annual", resets: benefitForm.resets, category_id: null, off_statement: false });
       reloadBenefits();
       touch();
     } catch (err) {
@@ -2756,13 +2872,16 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
   async function removeBenefit(b: CardBenefit) {
     if (
       !window.confirm(
-        `Delete the "${b.name}" benefit? Credits tagged to it stay marked but become unassigned.`
+        `Delete the "${b.name}" benefit? Credits tagged to it stay marked but become unassigned${
+          benefitUses.some((u) => u.benefit_id === b.id) ? ", and the uses you logged are deleted" : ""
+        }.`
       )
     ) {
       return;
     }
     await api(`/api/finance/card-benefits/${b.id}`, { method: "DELETE" });
     reloadBenefits();
+    reloadUses();
     reloadTx();
     touch();
   }
@@ -2925,6 +3044,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     <div className="flex flex-col gap-8">
       <MonthlyChecklist note={note} rev={rev} />
 
+      <BillsSection note={note} touch={touch} />
+
       <SectionBox title="Credit cards">
         <form onSubmit={addCard} className="flex flex-wrap items-end gap-2">
           <Field label="Card name">
@@ -3059,7 +3180,9 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           <p className="text-xs text-faint">
             The credits each card gives you back. Defining them lets the
             dashboard show how much of each is still unused, and Real spending
-            take each one off the category it pays back.
+            take each one off the category it pays back. For one that never
+            shows on a statement (like Uber Cash), pick &quot;added straight to
+            another account&quot; and log each use here.
           </p>
           <form onSubmit={addBenefit} className="flex flex-wrap items-end gap-2">
             <Field label="Card">
@@ -3129,6 +3252,17 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                 </select>
               </Field>
             )}
+            <Field label="Where it shows up">
+              <select
+                value={benefitForm.off_statement ? "off" : "on"}
+                onChange={(e) => setBenefitForm({ ...benefitForm, off_statement: e.target.value === "off" })}
+                className={inputCls}
+              >
+                <option value="on">on the card statement</option>
+                <option value="off">added straight to another account</option>
+              </select>
+            </Field>
+            {!benefitForm.off_statement && (
             <Field label="Pays back">
               <CategorySelect
                 value={benefitForm.category_id}
@@ -3138,6 +3272,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                 className={inputCls}
               />
             </Field>
+            )}
             <button className={btnCls}>Add benefit</button>
           </form>
           <ul>
@@ -3149,6 +3284,16 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                   {b.period === "monthly" ? "/mo" : "/yr"}
                 </span>
                 <span className="ml-auto" />
+                <select
+                  aria-label={`Where ${b.name} shows up`}
+                  value={b.off_statement ? "off" : "on"}
+                  onChange={(e) => setBenefitOffStatement(b, e.target.value === "off")}
+                  className="rounded border border-line bg-canvas px-1.5 py-1 text-xs text-prose outline-none focus:border-accent"
+                >
+                  <option value="on">on statement</option>
+                  <option value="off">logged by hand</option>
+                </select>
+                {!b.off_statement && (
                 <label className="flex items-center gap-1.5 text-xs text-faint">
                   pays back
                   <CategorySelect
@@ -3162,6 +3307,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                     }`}
                   />
                 </label>
+                )}
                 <select
                   aria-label={`Whether ${b.name} is a monthly or annual credit`}
                   value={b.period}
@@ -3201,6 +3347,17 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                 <button onClick={() => removeBenefit(b)} className={delBtnCls}>
                   delete
                 </button>
+                {(b.off_statement || benefitUses.some((u) => u.benefit_id === b.id)) && (
+                  <BenefitUses
+                    benefit={b}
+                    uses={benefitUses.filter((u) => u.benefit_id === b.id)}
+                    note={note}
+                    onChange={() => {
+                      reloadUses();
+                      touch();
+                    }}
+                  />
+                )}
               </Row>
             ))}
             {benefits.length === 0 && (
@@ -3211,8 +3368,6 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           </ul>
         </SectionBox>
       )}
-
-      <BillsSection note={note} touch={touch} />
 
       {cards.length > 0 && (
         <>
@@ -3591,7 +3746,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                               >
                                 <option value="">unassigned</option>
                                 {benefits
-                                  .filter((b) => b.card_id === t.card_id)
+                                  .filter((b) => b.card_id === t.card_id && (!b.off_statement || b.id === t.benefit_id))
                                   .map((b) => (
                                     <option key={b.id} value={b.id}>
                                       {b.name}

@@ -90,7 +90,8 @@ export async function planCardCredits(): Promise<{ id: number; benefit_id: numbe
     db.execute(
       "SELECT id, card_id, description, amount, is_card_credit, benefit_id, card_credit_source FROM transactions"
     ),
-    db.execute("SELECT id, card_id, name FROM card_benefits"),
+    // Off-statement benefits never post, so no credit can be theirs.
+    db.execute("SELECT id, card_id, name FROM card_benefits WHERE off_statement = 0"),
   ]);
   const benefits = benefitsRs.rows.map((r) => ({ id: Number(r.id), card_id: Number(r.card_id), name: String(r.name) }));
   const rows = rs.rows.map((r) => ({

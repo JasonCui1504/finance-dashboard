@@ -157,6 +157,26 @@ export async function getSettings(): Promise<FinanceSettings> {
   };
 }
 
+export type RefreshSource = "auto" | "manual";
+/** When a refresh last finished, by how it was started (ISO times). */
+export type LastRefresh = Record<RefreshSource, string | null>;
+
+export async function getLastRefresh(): Promise<LastRefresh> {
+  const db = await getDb();
+  const rs = await db.execute("SELECT key, value FROM settings WHERE key IN ('last_refresh_auto', 'last_refresh_manual')");
+  const map = new Map(rs.rows.map((r) => [String(r.key), String(r.value)]));
+  return { auto: map.get("last_refresh_auto") ?? null, manual: map.get("last_refresh_manual") ?? null };
+}
+
+export async function recordRefresh(source: RefreshSource): Promise<void> {
+  const db = await getDb();
+  await db.execute({
+    sql: `INSERT INTO settings (key, value) VALUES (?, ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    args: [`last_refresh_${source}`, new Date().toISOString()],
+  });
+}
+
 export async function setHiddenCategories(
   categories: NetWorthCategory[]
 ): Promise<void> {
@@ -434,7 +454,23 @@ export type CardBenefit = {
   sort_order: number | null;
   /** The spending category it pays back; null until picked. */
   category_id: number | null;
+  /** Never posts to a statement (Uber Cash); its uses are logged by hand. */
+  off_statement: boolean;
 };
+
+export type BenefitUse = { id: number; benefit_id: number; date: string; amount: number };
+
+/** Uses logged by hand, newest first. */
+export async function listBenefitUses(): Promise<BenefitUse[]> {
+  const db = await getDb();
+  const rs = await db.execute("SELECT id, benefit_id, date, amount FROM benefit_uses ORDER BY date DESC, id DESC");
+  return rs.rows.map((r) => ({
+    id: num(r.id),
+    benefit_id: num(r.benefit_id),
+    date: String(r.date),
+    amount: num(r.amount),
+  }));
+}
 
 export async function listCardBenefits(): Promise<CardBenefit[]> {
   const db = await getDb();
@@ -450,6 +486,7 @@ export async function listCardBenefits(): Promise<CardBenefit[]> {
     resets: isBenefitResets(String(r.resets)) ? (String(r.resets) as BenefitResets) : "calendar",
     sort_order: r.sort_order == null ? null : num(r.sort_order),
     category_id: r.category_id == null ? null : num(r.category_id),
+    off_statement: num(r.off_statement) === 1,
   }));
 }
 
@@ -495,7 +532,9 @@ export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[
     listCreditCards(),
     db.execute(
       `SELECT benefit_id, date, amount FROM transactions
-       WHERE is_card_credit = 1 AND benefit_id IS NOT NULL`
+       WHERE is_card_credit = 1 AND benefit_id IS NOT NULL
+       UNION ALL
+       SELECT benefit_id, date, -amount FROM benefit_uses`
     ),
     // The months each card has imported transactions: a monthly credit can't
     // be called missed for a month whose statement isn't in.
@@ -525,7 +564,7 @@ export async function getBenefitProgress(asOf: string): Promise<BenefitProgress[
     const net = inWindow.reduce((s, t) => s + t.amount, 0);
     const ledger =
       b.period === "monthly"
-        ? monthlyLedger(b.amount, rows.get(b.id) ?? [], asOf, imported.get(b.card_id) ?? null, w.start)
+        ? monthlyLedger(b.amount, rows.get(b.id) ?? [], asOf, b.off_statement ? null : (imported.get(b.card_id) ?? null), w.start)
         : null;
     const half =
       b.period === "annual" && b.resets === "half" ? halfYearStanding(b.amount, inWindow, asOf, w.start) : null;
@@ -603,7 +642,14 @@ export type Bill = {
 };
 
 /** What one bill actually came to in one month. */
-export type BillPayment = { id: number; bill_id: number; month: string; amount: number };
+export type BillPayment = {
+  id: number;
+  bill_id: number;
+  month: string;
+  amount: number;
+  /** The day it was paid, if before its month starts; null means the 1st. */
+  paid_early_on: string | null;
+};
 
 export type HoldingValuePoint = { month: string; holding_id: number; ticker: string; value: number };
 
@@ -698,6 +744,7 @@ export async function listBillPayments(): Promise<BillPayment[]> {
     bill_id: num(r.bill_id),
     month: String(r.month),
     amount: num(r.amount),
+    paid_early_on: r.paid_early_on == null ? null : String(r.paid_early_on),
   }));
 }
 

@@ -32,7 +32,9 @@ export async function POST(request: NextRequest) {
 
   const categoryId = await resolveCategoryId(b.category_id);
   if (categoryId === "invalid") return badRequest("Unknown category");
-  if (categoryId == null) return badRequest("Pick the category this credit pays back");
+  // One that never posts has no credit to take off a category.
+  const offStatement = b.off_statement === true;
+  if (categoryId == null && !offStatement) return badRequest("Pick the category this credit pays back");
 
   const db = await getDb();
   const card = await db.execute({
@@ -42,9 +44,9 @@ export async function POST(request: NextRequest) {
   if (!card.rows.length) return badRequest("Unknown card");
 
   await db.execute({
-    sql: `INSERT INTO card_benefits (card_id, name, amount, period, resets, category_id, sort_order)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    args: [cardId, name, amount, period, resets, categoryId, b.sort_order == null ? null : Number(b.sort_order)],
+    sql: `INSERT INTO card_benefits (card_id, name, amount, period, resets, category_id, sort_order, off_statement)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cardId, name, amount, period, resets, categoryId, b.sort_order == null ? null : Number(b.sort_order), offStatement ? 1 : 0],
   });
   return Response.json({ ok: true }, { status: 201 });
 }

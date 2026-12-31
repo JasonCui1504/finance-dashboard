@@ -186,7 +186,8 @@ export default function MonthlyCredits({
       <p className="text-[11px] text-faint">
         ✓ used · ◐ partly used · ✕ missed · • this month · – no statement imported
         for that month (not counted). Credits can post a few days after
-        the purchase.
+        the purchase; ones added straight to another account count once you log
+        them under Manage → Spending.
       </p>
     </div>
   );

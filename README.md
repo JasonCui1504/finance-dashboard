@@ -292,7 +292,7 @@ a monthly amount that scales to whatever date range the dashboard shows.
 
 The Spending card shows a date range (rolling 30 / 90 days, year to date or
 custom), a chart of purchases vs returns, a cards / bills breakdown, and
-spending by group → category → top merchants.
+spending by group → category → every merchant.
 
 Spending is deliberately kept out of the net-worth number — a monthly charge is
 a cash flow, not a balance-sheet liability. Tables: `credit_cards`,
@@ -350,13 +350,34 @@ visible categories only**, so the headline number always equals the sum of the
 tiles shown. The preference is stored in the `settings` table
 (`hidden_categories`) and applied server-side.
 
-## Emergency-fund runway & spending insights
+## Card benefits that never hit a statement
 
-The dashboard's "Cash flow & insights" card shows an **emergency-fund runway**
-(bank cash ÷ average monthly spend = months of expenses covered) plus quick
-insights: average monthly spend, this month vs. that average, your highest
-month, and the top category this month. Average spend uses complete prior
-months (the current partial month is excluded so it isn't skewed low).
+Some credits go straight to another account (Uber Cash, for example). Add them
+under Manage → Spending → Card benefits as "added straight to another account",
+then log each use there. They count in the Card credits section like any other,
+but never come off Real spending: the card was charged less to begin with.
+
+## Net worth chart
+
+The smoothed line counts pay as it's earned and card charges on the day they're
+made. To do that it needs to know which charges are still unpaid, so it uses
+each card's closing and payment days (Manage → Spending); a card with no payment
+day is assumed paid 25 days after closing.
+
+Under the chart, "Where the change came from" splits the range into pay,
+spending and investments (their total is "what you saved") and puts the rest
+under "Reimbursements and other". "What if" compares sticking to your budget with
+spending like any span of past months; the one you pick drives the dashed line.
+What-ifs aren't saved; the goal is.
+
+## Saving and spending
+
+The dashboard's "Saving and spending" card answers three questions: what you
+keep in an average month (take-home − average spending, and the same on regular
+pay when bonuses or reimbursements lift the average), how this month's spending
+compares, and how many months your bank cash would last without pay. Average
+spend uses complete prior months (the current partial month is excluded so it
+isn't skewed low).
 
 ## Transaction search & filter
 

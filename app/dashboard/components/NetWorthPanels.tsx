@@ -1,7 +1,7 @@
 "use client";
 
-// The panels under the net worth chart: what the smoothed and dashed lines
-// assume (with the projection's numbers editable), and the goal.
+// The panels under the net worth chart: where the change came from, the two
+// what-ifs behind the dashed line (with their numbers editable), and the goal.
 
 import { useState } from "react";
 import { DELTA_DOWN, DELTA_UP, fmtUSD } from "./format";
@@ -18,7 +18,8 @@ export type Projection = {
   budgetNames: string[];
   /** Average complete-month spending, for comparison. */
   recentSpend: number;
-  statementPayDays: number;
+  /** Complete months of spending, oldest first, to model from. */
+  months: { month: string; total: number }[];
   /** Visible investments today, grown at the chosen rate. */
   invest: number;
 };
@@ -67,7 +68,40 @@ function PanelTitle({ children, action }: { children: React.ReactNode; action?: 
   );
 }
 
-// ─── Assumptions ────────────────────────────────────────────────────────────
+// ─── Where the change came from ─────────────────────────────────────────────
+
+export type Breakdown = { earned: number; spent: number; invested: number; saved: number; other: number };
+
+export function ChangeBreakdown({ breakdown: b, since }: { breakdown: Breakdown; since: string }) {
+  const row = (label: string, v: number, title: string) => (
+    <div className="flex items-baseline gap-3" title={title}>
+      <dt className="text-faint">{label}</dt>
+      <dd className="ml-auto tabular-nums text-subtle">{signedUSD(v)}</dd>
+    </div>
+  );
+  return (
+    <div>
+      <PanelTitle>Where the change came from, since {since}</PanelTitle>
+      <dl className="grid gap-1.5 rounded-md border border-line bg-canvas/40 px-3 py-3 text-sm">
+        {row("Pay earned", b.earned, "Take-home pay, counted as you earn it")}
+        {row("Bills and card spending", -b.spent, "Bills spread over their month; card charges on the day you made them")}
+        {row("Investments", b.invested, "Change in what your brokerage and retirement accounts are worth")}
+        <div className="flex items-baseline gap-3 border-t border-line pt-1.5">
+          <dt className="text-prose">What you saved</dt>
+          <dd className="ml-auto font-medium tabular-nums" style={{ color: toneOf(b.saved) }}>{signedUSD(b.saved)}</dd>
+        </div>
+        {Math.abs(b.other) >= 1 &&
+          row(
+            "Reimbursements and other",
+            b.other,
+            "The rest of the smoothed line's change: reimbursements, transfers, interest and balance updates that aren't pay or spending"
+          )}
+      </dl>
+    </div>
+  );
+}
+
+// ─── What-ifs ───────────────────────────────────────────────────────────────
 
 function Editable({
   value,
@@ -109,67 +143,181 @@ function Editable({
   );
 }
 
-export function Assumptions({
+const monthLabel = (m: string, year: boolean) =>
+  new Date(m + "-01T00:00:00").toLocaleDateString("en-US", { month: "short", ...(year ? { year: "numeric" } : {}) });
+
+/** The months to model from, and what an average one of them cost. */
+export type SpendModel = { from: string; to: string; avg: number; label: string };
+
+export function spendModel(p: Projection, pick: { from: string; to: string } | null): SpendModel | null {
+  if (p.months.length === 0) return null;
+  const a = pick?.from ?? p.months[0].month;
+  const b = pick?.to ?? p.months[p.months.length - 1].month;
+  const [from, to] = a <= b ? [a, b] : [b, a];
+  const inRange = p.months.filter((m) => m.month >= from && m.month <= to);
+  if (inRange.length === 0) return null;
+  const years = from.slice(0, 4) !== to.slice(0, 4);
+  return {
+    from,
+    to,
+    avg: inRange.reduce((s, m) => s + m.total, 0) / inRange.length,
+    label: from === to ? monthLabel(from, false) : `${monthLabel(from, years)}–${monthLabel(to, years)}`,
+  };
+}
+
+export type Scenario = "budget" | "months";
+
+function ScenarioCard({
+  selected,
+  onSelect,
+  title,
+  rate,
+  sub,
+  reach,
+}: {
+  selected: boolean;
+  onSelect: () => void;
+  title: React.ReactNode;
+  rate: number;
+  sub: string;
+  reach: { label: string; when: string } | null;
+}) {
+  return (
+    <div className={`rounded-md border px-3 py-3 transition-colors ${selected ? "border-accent" : "border-line"} bg-canvas/40`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-subtle">
+        {title}
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-pressed={selected}
+          className={`ml-auto text-xs ${selected ? "text-accent" : "text-faint hover:text-subtle"}`}
+        >
+          {selected ? "On the chart" : "Show on chart"}
+        </button>
+      </div>
+      <p className="mt-1 text-lg tabular-nums" style={{ color: toneOf(rate) }}>
+        {signedUSD(rate)} <span className="text-xs text-faint">a month</span>
+      </p>
+      <p className="text-xs text-faint">{sub}</p>
+      {reach && (
+        <p className="mt-1 text-xs text-faint">
+          {reach.label}: <span className="text-prose">{reach.when}</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function WhatIfs({
   projection: p,
   eff,
   overrides,
   setOverrides,
+  model,
+  setMonths,
+  scenario,
+  setScenario,
+  goal,
+  netWorthNow,
+  cash,
 }: {
-  projection: Projection | null;
-  eff: Effective | null;
+  projection: Projection;
+  eff: Effective;
   overrides: Overrides;
   setOverrides: (o: Overrides) => void;
+  model: SpendModel | null;
+  setMonths: (pick: { from: string; to: string }) => void;
+  scenario: Scenario;
+  setScenario: (s: Scenario) => void;
+  goal: Goal | null;
+  netWorthNow: number;
+  cash: number | null;
 }) {
   const edited = Object.values(overrides).some((v) => v != null);
   const set = (k: keyof Overrides) => (v: number | undefined) => setOverrides({ ...overrides, [k]: v });
-  const pace = eff && p && p.recentSpend > 0 ? eff.pay - p.recentSpend : null;
+  const target = goalTarget(goal, p.recentSpend);
+  const reach = (rate: number) => {
+    const now = goal?.type === "emergency" ? cash : netWorthNow;
+    if (!goal || target == null || target <= 0 || now == null) return null;
+    // Cash goals grow only by savings; net worth goals also by investment growth.
+    const at = (m: number) =>
+      goal.type === "networth" ? valueAfter(now, eff, m * DAYS_PER_MONTH, rate) : now + rate * m;
+    return { label: `Reaches your ${fmtUSD(target, 0)} goal`, when: arrival(monthsUntil(target, at)) };
+  };
+  const selectCls =
+    "rounded border border-line bg-canvas px-1.5 py-0.5 text-sm text-prose outline-none focus:border-accent";
+  const options = p.months.map((m) => (
+    <option key={m.month} value={m.month}>
+      {monthLabel(m.month, true)}
+    </option>
+  ));
   return (
-    <div className="mt-4 grid gap-4 border-t border-line pt-4">
-      <div>
-        <PanelTitle>Smoothed line assumes</PanelTitle>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-          <Tile label="Pay" value={p ? `${fmtUSD(p.pay / DAYS_PER_MONTH, 0)}/day` : "Daily"} sub="Earned every day, not on payday" />
-          <Tile label="Bills" value={p ? `${fmtUSD(p.bills / DAYS_PER_MONTH, 0)}/day` : "Daily"} sub="Rent and internet spread over the month" />
-          <Tile label="Card spending" value="When charged" sub={`Bills paid ${p?.statementPayDays ?? 25} days after the statement closes`} />
-          <Tile label="Bank balances" value="Straight lines" sub="Between the days you update them" />
-          <Tile label="Investments" value="As recorded" sub="Real market moves, not smoothed" />
-        </div>
-      </div>
-      {p && eff && (
-        <div>
-          <PanelTitle
-            action={
-              edited ? (
-                <button onClick={() => setOverrides({})} className="text-xs text-faint hover:text-subtle">
-                  Reset to my numbers
-                </button>
-              ) : (
-                <span className="text-[11px] text-faint">Edit any number to try a what-if (not saved)</span>
-              )
+    <div>
+      <PanelTitle>What if</PanelTitle>
+      <div className="grid gap-2">
+        <ScenarioCard
+          selected={scenario === "budget"}
+          onSelect={() => setScenario("budget")}
+          title="You stick to your budget"
+          rate={eff.perMonth}
+          sub={`${fmtUSD(eff.pay, 0)} pay − ${fmtUSD(eff.bills, 0)} bills − ${fmtUSD(eff.budgets, 0)} budgets`}
+          reach={reach(eff.perMonth)}
+        />
+        {model && (
+          <ScenarioCard
+            selected={scenario === "months"}
+            onSelect={() => setScenario("months")}
+            title={
+              <span className="flex flex-wrap items-center gap-1.5">
+                You spend like
+                <select
+                  aria-label="First month to model"
+                  value={model.from}
+                  onChange={(e) => {
+                    setMonths({ from: e.target.value, to: model.to });
+                    setScenario("months");
+                  }}
+                  className={selectCls}
+                >
+                  {options}
+                </select>
+                to
+                <select
+                  aria-label="Last month to model"
+                  value={model.to}
+                  onChange={(e) => {
+                    setMonths({ from: model.from, to: e.target.value });
+                    setScenario("months");
+                  }}
+                  className={selectCls}
+                >
+                  {options}
+                </select>
+              </span>
             }
-          >
-            Dashed line assumes, per month
-          </PanelTitle>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-            <Tile label="Take-home" value={<Editable label="Take-home per month" value={eff.pay} onChange={set("pay")} />} sub={overrides.pay != null ? `Yours: ${fmtUSD(p.pay, 0)}` : "Your last three paychecks, bonuses aside"} />
-            <Tile label="Bills" value={<Editable label="Bills per month" value={eff.bills} onChange={set("bills")} />} sub={overrides.bills != null ? `Yours: ${fmtUSD(p.bills, 0)}` : "Rent and internet"} />
-            <Tile
-              label="Budgets"
-              value={<Editable label="Budgets per month" value={eff.budgets} onChange={set("budgets")} />}
-              sub={overrides.budgets != null ? `Yours: ${fmtUSD(p.budgets, 0)}` : p.budgetNames.length ? p.budgetNames.join(", ") : "Your monthly budgets"}
-            />
-            <Tile
-              label="Investment growth"
-              value={<Editable label="Investment growth per year" value={eff.growth} onChange={set("growth")} prefix="" suffix="%/yr" />}
-              sub={`On ${fmtUSD(p.invest, 0)} invested`}
-            />
-            <Tile label="On budget" value={`${signedUSD(eff.perMonth)}/mo`} sub="Take-home − bills − budgets" tone={toneOf(eff.perMonth)} />
-            {pace != null && (
-              <Tile label="At your average month" value={`${signedUSD(pace)}/mo`} sub={`Actual spending ${fmtUSD(p.recentSpend, 0)}/mo`} tone={toneOf(pace)} />
-            )}
-          </div>
+            rate={eff.pay - model.avg}
+            sub={`${fmtUSD(eff.pay, 0)} pay − ${fmtUSD(model.avg, 0)} average spending, bills included`}
+            reach={reach(eff.pay - model.avg)}
+          />
+        )}
+      </div>
+      <details className="mt-2 text-xs text-faint">
+        <summary className="cursor-pointer hover:text-subtle">Change the numbers{edited ? " (edited)" : ""}</summary>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <Tile label="Take-home per month" value={<Editable label="Take-home per month" value={eff.pay} onChange={set("pay")} />} sub={overrides.pay != null ? `Yours: ${fmtUSD(p.pay, 0)}` : "Regular pay, bonuses aside"} />
+          <Tile label="Bills per month" value={<Editable label="Bills per month" value={eff.bills} onChange={set("bills")} />} sub={overrides.bills != null ? `Yours: ${fmtUSD(p.bills, 0)}` : "Rent and internet"} />
+          <Tile label="Budgets per month" value={<Editable label="Budgets per month" value={eff.budgets} onChange={set("budgets")} />} sub={overrides.budgets != null ? `Yours: ${fmtUSD(p.budgets, 0)}` : "All your budgets added up"} />
+          <Tile label="Investment growth" value={<Editable label="Investment growth per year" value={eff.growth} onChange={set("growth")} prefix="" suffix="%/yr" />} sub={`On ${fmtUSD(p.invest, 0)} invested`} />
         </div>
-      )}
+        <p className="mt-2 flex gap-3">
+          <span>For trying things out. Nothing here is saved.</span>
+          {edited && (
+            <button type="button" onClick={() => setOverrides({})} className="text-accent">
+              Reset to my numbers
+            </button>
+          )}
+        </p>
+      </details>
     </div>
   );
 }
@@ -185,9 +333,15 @@ function monthsUntil(target: number, value: (m: number) => number): number | nul
 function arrival(m: number | null): string {
   if (m == null) return "Not at this rate";
   if (m === 0) return "Reached";
-  const d = new Date();
-  d.setMonth(d.getMonth() + m);
+  // From the 1st: six months after Dec 31 would otherwise overflow into July.
+  const today = new Date();
+  const d = new Date(today.getFullYear(), today.getMonth() + m, 1);
   return `${monthYear(d)} · ${m < 24 ? `${m} mo` : `${(m / 12).toFixed(1)} yrs`}`;
+}
+
+/** The goal in dollars; an emergency fund is months of average spending. */
+function goalTarget(goal: Goal | null, recentSpend: number): number | null {
+  return goal == null ? null : goal.type === "networth" ? goal.amount : goal.months * recentSpend;
 }
 
 export function GoalPanel({
@@ -195,7 +349,6 @@ export function GoalPanel({
   onSaved,
   netWorthNow,
   cash,
-  eff,
   recentSpend,
 }: {
   goal: Goal | null;
@@ -203,7 +356,6 @@ export function GoalPanel({
   /** Where the projection starts: today's smoothed (or actual) net worth. */
   netWorthNow: number;
   cash: number | null;
-  eff: Effective | null;
   recentSpend: number;
 }) {
   const [editing, setEditing] = useState(goal == null);
@@ -245,15 +397,11 @@ export function GoalPanel({
   let tiles: React.ReactNode = null;
   if (goal && !editing) {
     const isNw = goal.type === "networth";
-    const target = isNw ? goal.amount : goal.months * recentSpend;
+    const target = goalTarget(goal, recentSpend) ?? 0;
     const now = isNw ? netWorthNow : cash;
     if (now != null && target > 0) {
-      const pace = eff && recentSpend > 0 ? eff.pay - recentSpend : null;
-      // Cash goals grow only by savings; net worth goals also by investment growth.
-      const at = (rate: number) => (m: number) =>
-        isNw && eff ? valueAfter(now, eff, m * DAYS_PER_MONTH, rate) : now + rate * m;
       tiles = (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2">
           <Tile
             label="Goal"
             value={fmtUSD(target, 0)}
@@ -264,10 +412,6 @@ export function GoalPanel({
             value={fmtUSD(now, 0)}
             sub={`${Math.max(0, Math.min(100, (now / target) * 100)).toFixed(0)}% there${isNw ? " · smoothed" : " · bank cash"}`}
           />
-          {eff && <Tile label="On budget" value={arrival(monthsUntil(target, at(eff.perMonth)))} sub={`${signedUSD(eff.perMonth)}/mo`} tone={DELTA_UP} />}
-          {pace != null && (
-            <Tile label="At your average month" value={arrival(monthsUntil(target, at(pace)))} sub={`${signedUSD(pace)}/mo`} tone={pace > 0 ? undefined : DELTA_DOWN} />
-          )}
         </div>
       );
     }
