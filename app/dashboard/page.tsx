@@ -303,7 +303,8 @@ export default async function DashboardPage() {
   const billCats = new Set(bills.map((b) => b.category_id).filter((id): id is number => id != null));
   const billGroups = new Set(taxonomy.categories.filter((c) => billCats.has(c.id)).map((c) => c.group_id));
   const catName = new Map(taxonomy.categories.map((c) => [c.id, c.name]));
-  const countedBudgets = spendingBudgets.filter((b) =>
+  // So would a group total summed from category budgets already in the list.
+  const countedBudgets = spendingBudgets.filter((b) => !b.from_categories).filter((b) =>
     b.category_id != null ? !billCats.has(b.category_id) : !billGroups.has(b.group_id ?? -1)
   );
   const budgetsMonthly = countedBudgets.reduce((s, b) => s + b.monthly_limit, 0);

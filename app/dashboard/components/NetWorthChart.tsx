@@ -140,7 +140,7 @@ function useMorph(target: number[]): number[] {
 
 function Stat({ label, value, sub, sign, title, italic = false }: { label: string; value: string; sub?: string; sign: number; title: string; italic?: boolean }) {
   return (
-    <div className={`text-right ${italic ? "italic" : ""}`} title={title}>
+    <div className={`rounded-md border border-line bg-canvas/40 px-3 py-2 ${italic ? "italic" : ""}`} title={title}>
       <dt className="text-[11px] text-faint">{label}</dt>
       <dd className="text-sm tabular-nums" style={{ color: sign > 0 ? DELTA_UP : sign < 0 ? DELTA_DOWN : undefined }}>
         {value}
@@ -299,7 +299,7 @@ export default function NetWorthChart({
 
   return (
     <div>
-      <div className="mb-1 flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+      <div className="mb-2 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="flex flex-wrap items-center gap-1">
           {canSmooth && (
             <div className="mr-2 flex gap-0.5 rounded-md border border-line p-0.5" role="group" aria-label="Line">
@@ -331,9 +331,9 @@ export default function NetWorthChart({
             </button>
           ))}
         </div>
-        <dl className="ml-auto flex flex-wrap justify-end gap-x-6 gap-y-2">
+        <dl className="grid w-full grid-cols-2 gap-2 sm:ml-auto sm:flex sm:w-auto">
           <Stat
-            label={`Change since ${fmtDay(stats.from, false)}`}
+            label={`Since ${fmtDay(stats.from, false)}`}
             value={signedUSD(stats.change)}
             sub={stats.changePct != null ? `(${fmtPct(stats.changePct, 1)})` : undefined}
             sign={stats.change}
@@ -341,15 +341,15 @@ export default function NetWorthChart({
           />
           {stats.perMonth != null && (
             <Stat
-              label="Average per month"
+              label="Per month"
               value={signedUSD(stats.perMonth)}
               sign={stats.perMonth}
-              title="The change divided by the months in this range"
+              title="Average per month: the change divided by the months in this range"
             />
           )}
           {stats.growth != null && (
             <Stat
-              label="Growth rate"
+              label="Growth"
               value={`${fmtPct(stats.growth, 1)} / mo`}
               sign={stats.growth}
               title="Compound monthly growth over this range: money you saved as well as market gains"
@@ -358,10 +358,10 @@ export default function NetWorthChart({
           {projRate != null && (
             <Stat
               italic
-              label="Projected growth rate"
+              label="Projected"
               value={`${fmtPct(projRate, 1)} / mo`}
               sign={projRate}
-              title={`Next month if you stay on budget: take-home − bills − budgets, plus any investment growth you enter below.${
+              title={`Projected growth next month if you stay on budget: take-home − bills − budgets, plus any investment growth you enter below.${
                 paceRate != null ? ` At your average month's spending: ${fmtPct(paceRate, 1)} / mo.` : ""
               }`}
             />
