@@ -54,6 +54,7 @@ import IncomeChart from "./components/IncomeChart";
 import NetWorthChart from "./components/NetWorthChart";
 import AllocationDonut from "./components/AllocationDonut";
 import { refreshLabel } from "../../lib/finance/refreshLabel";
+import PageNav from "./components/PageNav";
 import CardCreditMeters from "./components/CardCreditMeters";
 import MonthlyCredits from "./components/MonthlyCredits";
 import CdLadder from "./components/CdLadder";
@@ -581,7 +582,7 @@ export default async function DashboardPage() {
         </Link>
       )}
 
-      <header className="fin-rise flex items-baseline justify-between">
+      <header className="fin-rise flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-medium">Financial dashboard</h1>
           {snapshot && (
@@ -591,19 +592,14 @@ export default async function DashboardPage() {
           )}
           <p className="mt-1 text-xs text-faint">{refreshLabel(lastRefresh)}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
           <Link
             href="/dashboard/report"
             className="rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose"
           >
             Report
           </Link>
-          <Link
-            href="/dashboard/manage"
-            className="rounded-md border border-line px-3 py-1.5 text-sm text-subtle transition-colors hover:border-accent hover:text-prose"
-          >
-            Manage
-          </Link>
+          <PageNav current="dashboard" />
         </div>
       </header>
 

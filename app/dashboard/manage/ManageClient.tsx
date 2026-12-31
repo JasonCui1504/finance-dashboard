@@ -1,7 +1,6 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "../components/format";
 import CategorySelect, { useTaxonomy, type Taxonomy } from "./CategorySelect";
@@ -9,6 +8,7 @@ import type { BudgetMode } from "../../../lib/finance/budgetMode";
 import { normalizeDescription } from "../../../lib/finance/categories";
 import { summarizeTax } from "../../../lib/finance/tax";
 import { CASH_TICKER } from "../../../lib/finance/prices";
+import PageNav from "../components/PageNav";
 import StatementImport from "./StatementImport";
 import TravelMatches from "./TravelMatches";
 import HoldingsImport from "./HoldingsImport";
@@ -305,10 +305,8 @@ export default function ManageClient({ seedEnabled, lastRefresh }: { seedEnabled
   return (
     <div className="flex flex-col gap-5">
       <header className="fin-rise flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-medium">Manage</h1>
-        <Link href="/dashboard" className="text-sm text-faint hover:text-subtle">
-          ← Dashboard
-        </Link>
+        <h1 className="sr-only">Manage</h1>
+        <PageNav current="manage" />
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <span className="text-xs text-faint">{lastRefresh}</span>
           <button onClick={runRefresh} disabled={busy} className={btnCls}>

@@ -28,7 +28,6 @@ export const DEFAULT_CATEGORIES = [
   { slug: "lodging", name: "Lodging", group: "travel" },
   { slug: "car_rental", name: "Car rental", group: "travel" },
   { slug: "trip_gas", name: "Gas", group: "travel" },
-  { slug: "trip_food", name: "Food", group: "travel" },
   { slug: "activities", name: "Tours & activities", group: "travel" },
   { slug: "trip_extras", name: "Trip extras", group: "travel" },
   { slug: "dining", name: "Dining", group: "lifestyle" },
@@ -43,21 +42,15 @@ export const DEFAULT_CATEGORIES = [
 export type CategorySlug = (typeof DEFAULT_CATEGORIES)[number]["slug"];
 
 /**
- * Categories that depend on the occasion, not the merchant: a Chipotle on a
- * trip is trip food, the one near home is Dining. Picking one by hand never
+ * Categories that depend on the occasion, not the merchant: a road trip's gas
+ * is Gas, the station near home is Getting around. Picking one by hand never
  * teaches a merchant rule, or every later Chipotle would follow it. Gas is the
  * same: a road trip's is Gas, the station near home is Getting around.
  */
-export const OCCASION_SLUGS: ReadonlySet<string> = new Set(["trip_food", "trip_gas"]);
+export const OCCASION_SLUGS: ReadonlySet<string> = new Set(["trip_gas"]);
 
 /** Label for transactions no rule could place. Not a stored category. */
 export const UNCATEGORIZED = "Uncategorized";
-
-// Airport food is trip food. Codes are matched only once a description has
-// already read as food, and the ones that are also words (SAN, SEA, DEN, …)
-// are left out.
-const AIRPORT =
-  /airport|\bterminal\b|hmshost|hms host|hudson news|paradies|\b(ord|mdw|bwi|dca|iad|sfo|sjc|lax|jfk|lga|ewr|bos|atl|dfw|iah|phx|msp|dtw|clt|mco|slc|pdx|bna|hnl|ogg|lih|sna|smf|rdu|msy|tpa|fll)\b/i;
 
 // First match wins, so order matters: travel comes before everyday transport
 // (an airline isn't "getting around"), card fees and insurance after trip
@@ -70,7 +63,7 @@ const RULES: [RegExp, CategorySlug][] = [
   [/amtrak|greyhound|flix ?bus|megabus/i, "trains_buses"],
   [/hotel|marriott|hilton|hyatt(?!sville)|airbnb|vrbo|\bihg\b|holiday inn|sheraton|westin|four seasons|motel|resort|hostel|booking\.com|expedia|agoda|hotels\.com|trip\.com|priceline|hostelworld/i, "lodging"],
   [/baggage|bag fee|travel insurance|tsa ?pre|global entry|known traveler|clear ?me|priority pass|duty free|inflight|in-flight|gogo air|luggage|bounce\.com|\bbounce\b/i, "trip_extras"],
-  [/hmshost|hms host|hudson news|paradies/i, "trip_food"],
+  [/hmshost|hms host|hudson news|paradies/i, "dining"],
   [/\btours?\b|snorkel|\bsurf|scuba|\bdive shop|kayak|excursion|safari|whale watch|national park|state park|universal (orlando|studios)|disneyland|disney world|walt disney world|six flags|cedar point|wb studio|warner bros|getyourguide|viator|klook|sightseeing|city ?pass|recreation\.gov/i, "activities"],
   [/annual (membership )?fee|renewal (membership )?fee|card ?member fee|foreign (transaction|trans\.?|txn) fee|late (payment )?fee|interest charge|finance charge|overdraft|\batm\b.*fee|cash advance|returned payment|wire (transfer )?fee|monthly service fee|maintenance fee/i, "fees"],
   [/insurance|geico|state farm|progressive ins|allstate|lemonade ins|liberty mutual|farmers ins|nationwide ins/i, "insurance"],
@@ -101,7 +94,7 @@ export function categorizeSlug(description: string): CategorySlug | null {
   const cleaned = description.replace(DESCRIPTION_NOISE, " ");
   for (const [re, slug] of RULES) {
     if (!re.test(cleaned)) continue;
-    return slug === "dining" && AIRPORT.test(cleaned) ? "trip_food" : slug;
+    return slug;
   }
   return null;
 }

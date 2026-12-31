@@ -14,7 +14,7 @@ const selectCls =
 const monthLabel = (m: string) =>
   new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 const dayLabel = (d: string) =>
-  new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 /** Flags card charges that are in the travel budget; you choose where more than one could be it. */
 export default function TravelMatches({ onApplied, onError }: { onApplied: (n: number) => void; onError: (msg: string) => void }) {
@@ -57,22 +57,24 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
       await load();
     });
 
-  const found = data?.matches.filter((m) => m.likely.length + m.earlier.length > 0) ?? [];
-  const missing = data?.matches.filter((m) => m.likely.length + m.earlier.length === 0) ?? [];
+  const options = (m: TravelMatch) => m.likely.length + m.other.length + m.close.length;
+  const found = data?.matches.filter((m) => options(m) > 0) ?? [];
+  const missing = data?.matches.filter((m) => options(m) === 0) ?? [];
   const count = Object.keys(picks).length;
   const usedBy = new Map(Object.entries(picks).map(([e, t]) => [t, Number(e)]));
 
   const option = (c: Charge, expenseId: number) => (
     <option key={c.id} value={c.id} disabled={usedBy.has(c.id) && usedBy.get(c.id) !== expenseId}>
-      {dayLabel(c.date)} · {c.description.slice(0, 40)} · {c.card} · {c.category}
+      {dayLabel(c.date)} · {fmtUSD(c.amount)} · {c.description.slice(0, 40)} · {c.card} · {c.category}
     </option>
   );
 
   return (
     <div className="flex flex-col gap-3">
       <p className="text-xs text-faint">
-        Flags card charges that match your expenses in the travel budget app, by month and exact amount. A charge with
-        only one possible match is flagged for you, here and after each daily refresh; pick the rest below. Only the flag
+        Flags card charges that match your expenses in the travel budget app, by exact amount, up to a year before the month
+        it&apos;s logged under. A clear match is flagged for you, here and after each daily refresh; pick the rest below if you
+        like. Expenses with no match (gift cards, cash) still count in the Relationship chart. Only the flag
         changes, never the charge&apos;s category, and the travel budget is only read.
       </p>
       <div className="flex flex-wrap items-center gap-3">
@@ -114,7 +116,7 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
       {found.length > 0 && (
         <>
           <ul>
-            {found.map(({ expense, likely, earlier }) => (
+            {found.map(({ expense, likely, other, close }) => (
               <li key={expense.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2 text-sm">
                 <span className="w-20 text-xs text-faint">{monthLabel(expense.month)}</span>
                 <span className="w-20 text-right tabular-nums text-prose">{fmtUSD(expense.amount)}</span>
@@ -130,9 +132,10 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
                   }}
                   className={selectCls}
                 >
-                  <option value="">{`Choose (${likely.length + earlier.length} possible)`}</option>
+                  <option value="">{`Choose (${likely.length + other.length + close.length} possible)`}</option>
                   {likely.map((c) => option(c, expense.id))}
-                  {earlier.length > 0 && <optgroup label="Charged earlier (booked ahead?)">{earlier.map((c) => option(c, expense.id))}</optgroup>}
+                  {other.length > 0 && <optgroup label="Same amount, another month">{other.map((c) => option(c, expense.id))}</optgroup>}
+                  {close.length > 0 && <optgroup label="Close amount">{close.map((c) => option(c, expense.id))}</optgroup>}
                 </select>
               </li>
             ))}
@@ -148,7 +151,8 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
           <summary className="cursor-pointer select-none hover:text-subtle">
             {missing.length} expense{missing.length === 1 ? "" : "s"} with no matching card charge
           </summary>
-          <p className="mt-1">Paid another way, split, on a statement not imported yet, or logged with a rounded amount.</p>
+          <p className="mt-1">Gift card, cash, split over several charges, or on a statement not imported yet. They still count in the
+            Relationship chart, as &quot;No card match&quot;.</p>
           <ul className="mt-1">
             {missing.map(({ expense }) => (
               <li key={expense.id}>

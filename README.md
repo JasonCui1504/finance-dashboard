@@ -317,12 +317,15 @@ only reads, and leaves out trips hidden in that app.
 - Dashboard → Spending → "Travel together": what you both spent, by person,
   trip, category and month. Not added to any other total.
 - Manage → Spending → "Relationship spending": matches your expenses there to
-  card charges by month and exact amount, and flags them "relationship". A
-  charge that's the only possible match is flagged automatically (on a check, a
-  statement import and the daily refresh); you choose the rest. Only the flag
+  card charges by exact amount, from a year before the month they're logged
+  under to two months after, and flags them "relationship". A clear match is
+  flagged automatically (on a check, a statement import and the daily refresh);
+  you choose the rest, including charges within 3% of the amount. Only the flag
   changes, and one you remove isn't put back.
-- Dashboard → Spending, under the groups: how much of the period's spending was
-  flagged, by group. It's a share of the total, never added to it.
+- Dashboard → Spending, under the groups: all your costs there for the period,
+  less your credits, never added to other totals. Matched ones count on the
+  charge's day, by group; the rest (gift cards, cash) count in the month they're
+  logged under, as "No card match".
 
 To connect it, create a **read-only** token
 for the travel database (Turso dashboard, or `turso db tokens create <db>

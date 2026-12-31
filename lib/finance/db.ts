@@ -393,7 +393,8 @@ async function migrate(client: Client): Promise<void> {
   await migrateSpendingCategories(client);
   await migrateSpendingCategoriesV3(client);
   await migrateSpendingCategoriesV4(client);
-  await dropPersonalCare(client);
+  await foldCategory(client, "personal_care", "health", "personal_care_removed");
+  await foldCategory(client, "trip_food", "dining", "trip_food_merged");
   await fillBenefitCategories(client);
 
   // Bills used to repeat a fixed amount every month from their start month.
@@ -603,7 +604,7 @@ const V2_NAMES: Record<string, string> = { household: "Household", fun: "Fun" };
 
 /**
  * The fuller category set (once): a Fees & other group, and
- * trip Food, Tours & activities, Gifts & donations, Education, Card & bank
+ * Tours & activities, Gifts & donations, Education, Card & bank
  * fees and Taxes & government. Categories you renamed, made or deleted stay
  * as they are; a category you already made under one of the new names becomes
  * the built-in one. Transactions don't move here: the re-sort under Manage →
@@ -644,7 +645,7 @@ async function migrateSpendingCategoriesV3(client: Client): Promise<void> {
 
   // Categories new in this set. Insurance and the rest of the old set are
   // left alone, so one you deleted stays deleted.
-  const NEW = new Set(["trip_food", "activities", "gifts", "education", "fees", "taxes"]);
+  const NEW = new Set(["activities", "gifts", "education", "fees", "taxes"]);
   const stmts: { sql: string; args: (string | number | null)[] }[] = [];
   for (const c of DEFAULT_CATEGORIES) {
     if (!NEW.has(c.slug) || cats.some((x) => x.slug === c.slug)) continue;
@@ -711,7 +712,7 @@ async function migrateSpendingCategoriesV3(client: Client): Promise<void> {
     order.push({
       sql: "INSERT OR IGNORE INTO dashboard_warnings (text) VALUES (?)",
       args: [
-        "New spending categories: Trip Food, Tours & activities, Gifts & donations, " +
+        "New spending categories: Tours & activities, Gifts & donations, " +
           "Education, Card & bank fees and Taxes & government. Review and apply the re-sort under " +
           "Manage → Categories to move past transactions into them.",
       ],
@@ -774,22 +775,31 @@ async function migrateSpendingCategoriesV4(client: Client): Promise<void> {
   await client.batch(stmts, "write");
 }
 
-/** Personal care goes (once); anything filed there moves to Health. */
-async function dropPersonalCare(client: Client): Promise<void> {
-  const done = await client.execute("SELECT value FROM settings WHERE key = 'personal_care_removed'");
+/**
+ * Built-in categories that have gone, each folded into another (once): its
+ * transactions, rules, bills and benefits move there and its budget is dropped.
+ */
+async function foldCategory(client: Client, slug: string, into: string, flag: string): Promise<void> {
+  const done = await client.execute({ sql: "SELECT value FROM settings WHERE key = ?", args: [flag] });
   if (done.rows.length) return;
-  const old = "(SELECT id FROM spending_categories WHERE slug = 'personal_care')";
-  const health = "(SELECT id FROM spending_categories WHERE slug = 'health')";
-  const label = "COALESCE((SELECT name FROM spending_categories WHERE slug = 'health'), 'Uncategorized')";
+  const old = "(SELECT id FROM spending_categories WHERE slug = ?)";
+  const target = "(SELECT id FROM spending_categories WHERE slug = ?)";
+  const label = "COALESCE((SELECT name FROM spending_categories WHERE slug = ?), 'Uncategorized')";
   await client.batch(
     [
-      `UPDATE transactions SET category_id = ${health}, category = ${label} WHERE category_id = ${old}`,
-      `UPDATE merchant_rules SET category_id = ${health}, category = ${label} WHERE category_id = ${old}`,
-      `UPDATE bills SET category_id = ${health} WHERE category_id = ${old}`,
-      `UPDATE card_benefits SET category_id = ${health} WHERE category_id = ${old}`,
-      `DELETE FROM spending_budgets WHERE category_id = ${old}`,
-      "DELETE FROM spending_categories WHERE slug = 'personal_care'",
-      "INSERT INTO settings (key, value) VALUES ('personal_care_removed', '1')",
+      {
+        sql: `UPDATE transactions SET category_id = ${target}, category = ${label} WHERE category_id = ${old}`,
+        args: [into, into, slug],
+      },
+      {
+        sql: `UPDATE merchant_rules SET category_id = ${target}, category = ${label} WHERE category_id = ${old}`,
+        args: [into, into, slug],
+      },
+      { sql: `UPDATE bills SET category_id = ${target} WHERE category_id = ${old}`, args: [into, slug] },
+      { sql: `UPDATE card_benefits SET category_id = ${target} WHERE category_id = ${old}`, args: [into, slug] },
+      { sql: `DELETE FROM spending_budgets WHERE category_id = ${old}`, args: [slug] },
+      { sql: "DELETE FROM spending_categories WHERE slug = ?", args: [slug] },
+      { sql: "INSERT INTO settings (key, value) VALUES (?, '1')", args: [flag] },
     ],
     "write"
   );

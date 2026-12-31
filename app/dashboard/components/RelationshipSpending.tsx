@@ -4,10 +4,13 @@ import { fmtUSD } from "./format";
 
 type Group = { id: number | null; name: string; color: string };
 
+/** Costs with no card charge: outside the groups, so hatched rather than coloured. */
+const OFF_CARD_FILL = "repeating-linear-gradient(45deg, #8aa498 0 2px, #8aa49838 2px 5px)";
+
 /**
- * How much of the period's spending was flagged as relationship spending. A
- * share of the groups above, never added to them: the bar's full width is all
- * spending, the coloured part is the flagged charges by group.
+ * Everything of yours in the travel budget for the period, less your credits
+ * there. The bar splits it by group, plus what never hit a card. Nothing here
+ * is added to the spending totals above.
  */
 export default function RelationshipSpending({
   data,
@@ -33,16 +36,22 @@ export default function RelationshipSpending({
     const g = c.category_id == null ? null : (groupOf.get(c.category_id) ?? null);
     byGroup.set(g, (byGroup.get(g) ?? 0) + c.amount);
   }
-  const parts = groups
-    .map((g) => ({ ...g, total: byGroup.get(g.id) ?? 0 }))
-    .filter((g) => g.total > 0)
-    .sort((a, b) => b.total - a.total);
-  // Refunds can leave the net below what was flagged; the bar is then full.
-  const whole = Math.max(net, total);
-  const share = net > 0 && total <= net ? (total / net) * 100 : null;
   // The travel budget records months, not days.
-  const missing = data.unmatched.filter((e) => e.month >= from.slice(0, 7) && e.month <= to.slice(0, 7));
-  const missingTotal = missing.reduce((s, e) => s + e.amount, 0);
+  const inMonths = (e: { month: string }) => e.month >= from.slice(0, 7) && e.month <= to.slice(0, 7);
+  const sum = (list: { amount: number }[]) => list.reduce((s, e) => s + e.amount, 0);
+  const offCard = sum(data.unmatched.filter(inMonths));
+  // Taken straight from the travel budget: most never post to a card.
+  const credits = -sum(data.credits.filter(inMonths));
+  const later = data.unmatched.filter((e) => e.month > to.slice(0, 7));
+  const all = total + offCard;
+  const parts = [
+    ...groups
+      .map((g) => ({ name: g.name, fill: g.color, total: byGroup.get(g.id) ?? 0 }))
+      .filter((g) => g.total > 0)
+      .sort((a, b) => b.total - a.total),
+    ...(offCard > 0 ? [{ name: "No card match", fill: OFF_CARD_FILL, total: offCard }] : []),
+  ];
+  const share = net > 0 && total > 0 && total <= net ? (total / net) * 100 : null;
 
   const manage = (label: string) => (
     <Link href="/dashboard/manage" className="text-accent hover:underline">
@@ -64,45 +73,50 @@ export default function RelationshipSpending({
       ) : (
         <>
           <p className="mt-2 flex flex-wrap items-baseline gap-x-2">
-            <span className="text-2xl tabular-nums text-prose">{fmtUSD(total)}</span>
-            {share != null && (
+            <span className="text-2xl tabular-nums text-prose">{fmtUSD(all - credits)}</span>
+            {credits > 0 && (
               <span className="text-xs text-faint">
-                {share > 0 && share < 1 ? "under 1" : Math.round(share)}% of {fmtUSD(net)} spent
+                after credits · {fmtUSD(all)} − {fmtUSD(credits)}
               </span>
             )}
           </p>
-          <div
-            className="mt-2 flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-canvas"
-            role="img"
-            aria-label={`${fmtUSD(total)} of ${fmtUSD(net)} was relationship spending${
-              parts.length ? `: ${parts.map((p) => `${p.name} ${fmtUSD(p.total)}`).join(", ")}` : ""
-            }`}
-          >
-            {parts.map((p) => (
-              <div
-                key={p.name}
-                title={`${p.name}: ${fmtUSD(p.total)}`}
-                style={{ width: `${(p.total / whole) * 100}%`, minWidth: 3, background: p.color }}
-              />
-            ))}
-          </div>
           {parts.length > 0 ? (
-            <ul className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-xs">
-              {parts.map((p) => (
-                <li key={p.name} className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full" style={{ background: p.color }} aria-hidden />
-                  <span className="text-subtle">{p.name}</span>
-                  <span className="tabular-nums text-prose">{fmtUSD(p.total)}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <div
+                className="mt-2 flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-canvas"
+                role="img"
+                aria-label={parts.map((p) => `${p.name} ${fmtUSD(p.total)}`).join(", ")}
+              >
+                {parts.map((p) => (
+                  <div
+                    key={p.name}
+                    title={`${p.name}: ${fmtUSD(p.total)}`}
+                    style={{ flexGrow: p.total, flexBasis: 0, minWidth: 3, background: p.fill }}
+                  />
+                ))}
+              </div>
+              <ul className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+                {parts.map((p) => (
+                  <li key={p.name} className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full" style={{ background: p.fill }} aria-hidden />
+                    <span className="text-subtle">{p.name}</span>
+                    <span className="tabular-nums text-prose">{fmtUSD(p.total)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
           ) : (
-            <p className="mt-2 text-xs text-faint">No flagged charges in this period.</p>
+            <p className="mt-2 text-xs text-faint">Nothing logged for this period.</p>
           )}
-          {missing.length > 0 && (
+          {(share != null || later.length > 0) && (
             <p className="mt-2.5 text-xs text-faint">
-              Not included: {missing.length} expense{missing.length === 1 ? "" : "s"} ({fmtUSD(missingTotal)}) in the travel
-              budget for these months without a matching card charge. {manage("Review")}
+              {share != null &&
+                `${fmtUSD(total)} on cards, ${share < 1 ? "under 1" : Math.round(share)}% of your spending. `}
+              {later.length > 0 && (
+                <>
+                  {fmtUSD(sum(later))} more is logged for later months. {manage("Review")}
+                </>
+              )}
             </p>
           )}
         </>
