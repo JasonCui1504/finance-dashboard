@@ -204,6 +204,12 @@ const SCHEMA = [
     expense_id INTEGER PRIMARY KEY,
     transaction_id INTEGER NOT NULL UNIQUE
   )`,
+  // Flags you took off, so the automatic match doesn't put them back.
+  `CREATE TABLE IF NOT EXISTS travel_unlinks (
+    expense_id INTEGER NOT NULL,
+    transaction_id INTEGER NOT NULL,
+    PRIMARY KEY (expense_id, transaction_id)
+  )`,
   // What each bill actually came to in a given month (one entry per bill per month).
   `CREATE TABLE IF NOT EXISTS bill_payments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

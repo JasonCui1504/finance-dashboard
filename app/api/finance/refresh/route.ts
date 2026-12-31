@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { requireSession } from "../../../../lib/finance/api";
 import { recordRefresh } from "../../../../lib/finance/queries";
 import { runDailySnapshot } from "../../../../lib/finance/snapshot";
-import { syncTravel } from "../../../../lib/finance/travel";
+import { flagSureMatches, syncTravel } from "../../../../lib/finance/travel";
 
 // Price fetching can be slow on Alpha Vantage's free tier (12.5s pacing
 // between requests), so allow the full fluid-compute window.
@@ -18,7 +18,9 @@ export async function GET(request: NextRequest) {
   const result = await runDailySnapshot();
   await recordRefresh("auto");
   // A travel budget that can't be reached never fails the price refresh.
-  await syncTravel().catch((err) => console.error("Travel budget sync failed", err));
+  await syncTravel()
+    .then(flagSureMatches)
+    .catch((err) => console.error("Travel budget sync failed", err));
   return Response.json(result);
 }
 

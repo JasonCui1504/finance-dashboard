@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import CategoryDonut, { OTHER, SLOTS } from "./CategoryDonut";
+import type { RelationshipSpending as RelationshipData } from "../../../lib/finance/travel";
+import RelationshipSpending from "./RelationshipSpending";
 import GroupBreakdown, { type BreakdownCategory, type BreakdownGroup } from "./GroupBreakdown";
 import SpendModeToggle, { applySpendMode, useSpendMode } from "./SpendModeToggle";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "./format";
@@ -250,6 +252,7 @@ export default function SpendingRange({
   monthly,
   taxonomy,
   budgets,
+  relationship,
   today,
 }: {
   cards: CardRef[];
@@ -259,6 +262,7 @@ export default function SpendingRange({
   monthly: Monthly[];
   taxonomy: Taxonomy;
   budgets: Budget[];
+  relationship: RelationshipData;
   today: string;
 }) {
   const mode = useSpendMode();
@@ -609,13 +613,24 @@ export default function SpendingRange({
             ]}
             net={net}
           />
-          <div>
+          <div className="flex flex-col gap-5">
             <GroupBreakdown
               groups={credits !== 0 ? [...groupRows, creditsRow] : groupRows}
               net={net}
               budget={totalBudget}
               budgetNote={budgetNote}
               trendLabel={`vs ${prevLabel}${spreadNote}`}
+            />
+            <RelationshipSpending
+              data={relationship}
+              groups={[
+                ...taxonomy.groups.map((g, i) => ({ id: g.id, name: g.name, color: SLOTS[i] ?? OTHER })),
+                { id: null, name: "Uncategorized", color: OTHER },
+              ]}
+              groupOf={new Map(taxonomy.categories.map((c) => [c.id, c.group_id]))}
+              net={net}
+              from={from}
+              to={to}
             />
           </div>
         </div>

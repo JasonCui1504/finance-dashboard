@@ -5,6 +5,7 @@ import { OCCASION_SLUGS, merchantKey } from "../../../../lib/finance/categories"
 import { listTransactions } from "../../../../lib/finance/queries";
 import { detectCardCredits } from "../../../../lib/finance/cardCredits";
 import { applySubscriptionPass } from "../../../../lib/finance/resort";
+import { flagSureMatches } from "../../../../lib/finance/travel";
 import { getTaxonomy } from "../../../../lib/finance/taxonomy";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -100,6 +101,8 @@ export async function POST(request: NextRequest) {
   // Benefit credits (and the issuer's reversals of them) go under Card
   // credits before the subscription pass, which skips them.
   const credits = await detectCardCredits();
+  // New charges may be expenses already in the travel budget's local copy.
+  await flagSureMatches().catch((err) => console.error("Relationship match failed", err));
   const subscriptions = await applySubscriptionPass();
   return Response.json({ ok: true, imported, subscriptions, credits }, { status: 201 });
 }

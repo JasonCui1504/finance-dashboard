@@ -16,21 +16,7 @@ const monthLabel = (m: string) =>
 const dayLabel = (d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
-/**
- * A charge is picked for you only when it's the sole candidate and no other
- * expense could claim it; anything less certain is left for you to choose.
- */
-export function initialPicks(matches: TravelMatch[]): Record<number, number> {
-  const claims = new Map<number, number>();
-  for (const m of matches) for (const c of [...m.likely, ...m.earlier]) claims.set(c.id, (claims.get(c.id) ?? 0) + 1);
-  return Object.fromEntries(
-    matches
-      .filter((m) => m.likely.length === 1 && claims.get(m.likely[0].id) === 1)
-      .map((m) => [m.expense.id, m.likely[0].id])
-  );
-}
-
-/** Matches your travel budget expenses to card charges, and flags the ones you confirm. */
+/** Flags card charges that are in the travel budget; you choose where more than one could be it. */
 export default function TravelMatches({ onApplied, onError }: { onApplied: (n: number) => void; onError: (msg: string) => void }) {
   const [data, setData] = useState<TravelStatus | null>(null);
   const [picks, setPicks] = useState<Record<number, number>>({});
@@ -53,9 +39,10 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
     }
   }
   async function load() {
-    const d = await call<TravelStatus>();
+    const d = await call<TravelStatus & { flagged: number }>();
     setData(d);
-    setPicks(initialPicks(d.matches));
+    setPicks({});
+    if (d.flagged > 0) onApplied(d.flagged);
   }
   const choosePerson = (id: number) =>
     run(async () => {
@@ -84,9 +71,9 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
   return (
     <div className="flex flex-col gap-3">
       <p className="text-xs text-faint">
-        Finds your expenses in the travel budget app that are also on a card statement, by month and exact amount.
-        Charges you confirm get a &quot;travel budget&quot; flag; ones logged there as &quot;Dates&quot; also move to your
-        Dates category. The travel budget is only read, never changed.
+        Flags card charges that match your expenses in the travel budget app, by month and exact amount. A charge with
+        only one possible match is flagged for you, here and after each daily refresh; pick the rest below. Only the flag
+        changes, never the charge&apos;s category, and the travel budget is only read.
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={() => run(load)} disabled={busy} className={ghostBtnCls}>
@@ -143,7 +130,7 @@ export default function TravelMatches({ onApplied, onError }: { onApplied: (n: n
                   }}
                   className={selectCls}
                 >
-                  <option value="">{likely.length === 1 && earlier.length === 0 ? "Skip" : `Choose (${likely.length + earlier.length} possible)`}</option>
+                  <option value="">{`Choose (${likely.length + earlier.length} possible)`}</option>
                   {likely.map((c) => option(c, expense.id))}
                   {earlier.length > 0 && <optgroup label="Charged earlier (booked ahead?)">{earlier.map((c) => option(c, expense.id))}</optgroup>}
                 </select>

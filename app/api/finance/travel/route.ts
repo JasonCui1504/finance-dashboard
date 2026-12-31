@@ -1,11 +1,11 @@
 import { NextRequest } from "next/server";
 import { badRequest, requireSession } from "../../../../lib/finance/api";
-import { getTravelStatus, linkCharges, setTravelPerson, syncTravel, unlinkCharge } from "../../../../lib/finance/travel";
+import { flagSureMatches, getTravelStatus, linkCharges, setTravelPerson, syncTravel, unlinkCharge } from "../../../../lib/finance/travel";
 
 const isId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
 
-// Sync with the travel budget app, then list your expenses there that aren't
-// matched to a card charge yet.
+// Sync with the travel budget app, flag the charges that can only be one of
+// your expenses there, then list the expenses still without one.
 export async function GET(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
@@ -18,7 +18,8 @@ export async function GET(request: NextRequest) {
       { status: 502 }
     );
   }
-  return Response.json(await getTravelStatus());
+  const flagged = await flagSureMatches();
+  return Response.json({ ...(await getTravelStatus()), flagged });
 }
 
 // Which person in the travel budget you are ({ person_id }).

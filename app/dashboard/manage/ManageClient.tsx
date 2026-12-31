@@ -2887,7 +2887,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
   }
 
   async function unflagTravel(t: Transaction) {
-    if (!window.confirm(`Remove the travel budget flag from "${t.description}"? Its category stays as it is.`)) return;
+    if (!window.confirm(`Remove the relationship flag from "${t.description}"? Its category stays as it is.`)) return;
     try {
       await api("/api/finance/travel", { method: "DELETE", body: JSON.stringify({ transaction_id: t.id }) });
       reloadTx();
@@ -3383,10 +3383,10 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
             />
           </SectionBox>
 
-          <SectionBox title="Travel budget">
+          <SectionBox title="Relationship spending">
             <TravelMatches
               onApplied={(n) => {
-                note("ok", `Flagged ${n} charge${n === 1 ? "" : "s"}.`);
+                note("ok", `Flagged ${n} charge${n === 1 ? "" : "s"} as relationship spending.`);
                 reloadTx();
                 touch();
               }}
@@ -3553,7 +3553,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                       {(filterTravel || transactions.some((t) => t.in_travel_budget)) && (
                         <label className="flex items-center gap-1.5 text-xs text-faint">
                           <input type="checkbox" checked={filterTravel} onChange={(e) => setFilterTravel(e.target.checked)} />
-                          In travel budget
+                          Relationship
                         </label>
                       )}
                       {filterActive && (
@@ -3685,11 +3685,11 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                             <button
                               type="button"
                               onClick={() => unflagTravel(t)}
-                              title="Also in the travel budget. Click to remove this flag."
-                              aria-label={`${t.description} is in the travel budget; remove flag`}
+                              title="Relationship spending: also in the travel budget. Click to remove this flag."
+                              aria-label={`${t.description} is relationship spending; remove flag`}
                               className="mr-2 rounded border border-accent-dim bg-accent-dim/30 px-1.5 py-0.5 text-[11px] text-prose hover:border-accent"
                             >
-                              travel budget
+                              relationship
                             </button>
                           )}
                           {t.description}

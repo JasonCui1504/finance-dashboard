@@ -6,8 +6,9 @@
 //
 // Each sync replaces a local copy (travel_people, travel_expenses), so the
 // dashboard never waits on the network. The travel app records an expense's
-// month and amount, not its day, so charges are matched on those and you
-// confirm before one is flagged.
+// month and amount, not its day, so charges are matched on those. A match with
+// no other possibility is flagged as relationship spending automatically; the
+// rest wait for you to choose. The flag is all that changes on a transaction.
 
 import { createClient } from "@libsql/client";
 import { getDb } from "./db";
@@ -74,6 +75,65 @@ export function matchCharges(expenses: TravelExpense[], charges: Charge[]): Trav
       earlier: same.filter((c) => c.date >= early && c.date < from),
     };
   });
+}
+
+/** Matches with one possible charge, which no other expense could also be. */
+function sureMatches(matches: TravelMatch[]): { expense_id: number; transaction_id: number }[] {
+  const claims = new Map<number, number>();
+  for (const m of matches) for (const c of [...m.likely, ...m.earlier]) claims.set(c.id, (claims.get(c.id) ?? 0) + 1);
+  return matches
+    .filter((m) => m.likely.length === 1 && m.earlier.length === 0 && claims.get(m.likely[0].id) === 1)
+    .map((m) => ({ expense_id: m.expense.id, transaction_id: m.likely[0].id }));
+}
+
+/** Flags every charge that can only be one of your expenses. Returns how many. */
+export async function flagSureMatches(): Promise<number> {
+  const db = await getDb();
+  const [{ matches }, removed] = await Promise.all([
+    getTravelStatus(),
+    db.execute("SELECT expense_id, transaction_id FROM travel_unlinks"),
+  ]);
+  const off = new Set(removed.rows.map((r) => `${r.expense_id}|${r.transaction_id}`));
+  const links = sureMatches(matches).filter((l) => !off.has(`${l.expense_id}|${l.transaction_id}`));
+  if (links.length) await linkCharges(links);
+  return links.length;
+}
+
+export type RelationshipSpending = {
+  /** Connected, or synced at some point. */
+  connected: boolean;
+  /** You've said which person you are, so charges can be matched. */
+  person_set: boolean;
+  /** Flagged card charges. */
+  charges: { date: string; amount: number; category_id: number | null }[];
+  /** Your expenses in the travel budget with no flagged charge. */
+  unmatched: { month: string; amount: number }[];
+};
+
+/** Card charges flagged as relationship spending: a subset of all spending. */
+export async function getRelationshipSpending(): Promise<RelationshipSpending> {
+  const db = await getDb();
+  const [together, rs] = await Promise.all([
+    getTravelTogether(),
+    db.execute(
+      `SELECT t.date, t.amount, t.category_id FROM travel_links l
+       JOIN travel_expenses e ON e.id = l.expense_id
+       JOIN transactions t ON t.id = l.transaction_id
+       WHERE t.is_card_credit = 0 ORDER BY t.date`
+    ),
+  ]);
+  return {
+    connected: together.configured || together.synced_at != null,
+    person_set: together.person_id != null,
+    charges: rs.rows.map((r) => ({
+      date: String(r.date),
+      amount: Number(r.amount),
+      category_id: r.category_id == null ? null : Number(r.category_id),
+    })),
+    unmatched: together.expenses
+      .filter((e) => e.person_id === together.person_id && e.amount > 0 && !e.matched)
+      .map((e) => ({ month: e.month, amount: e.amount })),
+  };
 }
 
 /** Copies the travel app's people and visible expenses here. No-op until connected. */
@@ -204,21 +264,10 @@ export async function setTravelPerson(id: number): Promise<void> {
   });
 }
 
-/**
- * Flag the confirmed charges as also in the travel budget. The ones logged
- * there as "Dates" are filed under the Dates category too, as if picked by
- * hand, but teach no merchant rule: a date says when, not where. Every other
- * charge keeps its category. Returns an error message, or null.
- */
+/** Flag charges as relationship spending; nothing else about them changes. Returns an error message, or null. */
 export async function linkCharges(links: { expense_id: number; transaction_id: number }[]): Promise<string | null> {
   const db = await getDb();
   if (new Set(links.map((l) => l.transaction_id)).size !== links.length) return "One charge was picked for two expenses";
-  const [cat, dates] = await Promise.all([
-    db.execute("SELECT id, name FROM spending_categories WHERE name = 'Dates' COLLATE NOCASE"),
-    db.execute("SELECT id FROM travel_expenses WHERE category = 'Dates' COLLATE NOCASE"),
-  ]);
-  const dateIds = new Set(dates.rows.map((r) => Number(r.id)));
-  if (!cat.rows.length && links.some((l) => dateIds.has(l.expense_id))) return 'Add a category called "Dates" first';
   await db.batch(
     links.flatMap((l) => [
       { sql: "DELETE FROM travel_links WHERE expense_id = ? OR transaction_id = ?", args: [l.expense_id, l.transaction_id] },
@@ -228,23 +277,24 @@ export async function linkCharges(links: { expense_id: number; transaction_id: n
               WHERE e.id = ? AND t.id = ? AND t.is_card_credit = 0`,
         args: [l.expense_id, l.transaction_id],
       },
-      ...(dateIds.has(l.expense_id)
-        ? [
-            {
-              sql: `UPDATE transactions SET category_id = ?, category = ?, category_source = 'user'
-                    WHERE id = ? AND is_card_credit = 0`,
-              args: [Number(cat.rows[0].id), String(cat.rows[0].name), l.transaction_id],
-            },
-          ]
-        : []),
     ]),
     "write"
   );
   return null;
 }
 
-/** Take the flag off a charge; its category stays as it is. */
+/** Take the flag off a charge, and keep the automatic match from restoring it. */
 export async function unlinkCharge(transactionId: number): Promise<void> {
   const db = await getDb();
-  await db.execute({ sql: "DELETE FROM travel_links WHERE transaction_id = ?", args: [transactionId] });
+  await db.batch(
+    [
+      {
+        sql: `INSERT OR IGNORE INTO travel_unlinks (expense_id, transaction_id)
+              SELECT expense_id, transaction_id FROM travel_links WHERE transaction_id = ?`,
+        args: [transactionId],
+      },
+      { sql: "DELETE FROM travel_links WHERE transaction_id = ?", args: [transactionId] },
+    ],
+    "write"
+  );
 }

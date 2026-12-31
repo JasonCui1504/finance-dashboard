@@ -1,6 +1,6 @@
 import { getSpendingActivity, getSpendingByKind } from "../../../lib/finance/queries";
 import { getTaxonomy, listSpendingBudgets } from "../../../lib/finance/taxonomy";
-import { getTravelTogether } from "../../../lib/finance/travel";
+import { getRelationshipSpending, getTravelTogether } from "../../../lib/finance/travel";
 import SpendingBudgets from "./SpendingBudgets";
 import SpendingKinds from "./SpendingKinds";
 import SpendingRange from "./SpendingRange";
@@ -20,12 +20,13 @@ export default async function SpendingRangeSection({
   bills: { id: number; name: string }[];
   today: string;
 }) {
-  const [{ days, merchants, monthly }, taxonomy, budgets, kinds, travel] = await Promise.all([
+  const [{ days, merchants, monthly }, taxonomy, budgets, kinds, travel, relationship] = await Promise.all([
     getSpendingActivity(),
     getTaxonomy(),
     listSpendingBudgets(),
     getSpendingByKind(),
     getTravelTogether(),
+    getRelationshipSpending(),
   ]);
   const all = (
     <>
@@ -37,6 +38,7 @@ export default async function SpendingRangeSection({
         monthly={monthly}
         taxonomy={taxonomy}
         budgets={budgets}
+        relationship={relationship}
         today={today}
       />
       <p className="mt-4 text-xs text-faint">

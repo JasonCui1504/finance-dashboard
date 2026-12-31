@@ -172,7 +172,7 @@ export default function TravelTogether({ data }: { data: Data }) {
       <p className="text-[11px] leading-relaxed text-faint">
         Everything logged in the travel budget app, including visits and dates, by who paid.{" "}
         {data.person_id == null
-          ? "Pick which person you are under Manage → Spending → Travel budget to match these to your card charges."
+          ? "Pick which person you are under Manage → Spending → Relationship spending to match these to your card charges."
           : `${matched.length} of your ${mine.length} expenses (${fmtUSD(sumOf(matched))} of ${fmtUSD(sumOf(mine))}) are matched to a card charge, so they're already in your own spending.`}{" "}
         This total isn&apos;t added to any other figure on the dashboard.
       </p>
