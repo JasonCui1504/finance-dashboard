@@ -20,6 +20,9 @@ const csp = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
+  // Keep Turbopack inside this folder. Otherwise a stray lockfile higher up
+  // makes it treat the whole home folder as the project.
+  turbopack: { root: __dirname },
   // libSQL ships native bindings that must not be bundled.
   serverExternalPackages: ["@libsql/client", "libsql"],
   async headers() {

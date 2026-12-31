@@ -2251,6 +2251,8 @@ type ChecklistData = {
   card_totals: { card_id: number; month: string }[];
   bill_logs: { bill_id: number; month: string }[];
   marks: { kind: "card" | "bill"; ref_id: number; month: string }[];
+  /** Months started by hand before they begin. */
+  months: string[];
 };
 type ChecklistItem = {
   kind: "card" | "bill";
@@ -2316,6 +2318,26 @@ function checklistFor(data: ChecklistData, month: string): ChecklistItem[] {
   return [...cards, ...bills];
 }
 
+/** "2026-12" -> "2027-01" */
+function nextMonth(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7);
+}
+
+/**
+ * The months shown as tabs: the last six, plus upcoming ones that were started
+ * by hand or already have something ticked or logged.
+ */
+function checklistMonths(data: ChecklistData, latest: string): string[] {
+  const upcoming = [
+    ...data.months,
+    ...data.marks.map((x) => x.month),
+    ...data.bill_logs.map((l) => l.month),
+    ...data.card_totals.map((t) => t.month),
+  ].filter((m) => m > latest);
+  return [...new Set([...recentMonths(latest, 6), ...upcoming])].sort();
+}
+
 const isDone = (i: ChecklistItem) => i.auto !== null || i.marked;
 
 /**
@@ -2373,11 +2395,28 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
     }
   }
 
+  async function changeMonth(m: string, method: "POST" | "DELETE") {
+    try {
+      await api("/api/finance/checklist", { method, body: JSON.stringify({ month: m }) });
+      setPicked(method === "POST" ? m : null);
+      setOwnRev((r) => r + 1);
+    } catch (e) {
+      note("err", e instanceof Error ? e.message : "Failed");
+    }
+  }
+
   if (!data || (data.cards.length === 0 && data.bills.length === 0)) return null;
 
   const items = checklistFor(data, month);
   const doneCount = items.filter(isDone).length;
-  const months = recentMonths(latest, 6).reverse();
+  const tabs = checklistMonths(data, latest);
+  // The first month not started yet, filling any gap before a later one.
+  let upNext = nextMonth(latest);
+  while (tabs.includes(upNext)) upNext = nextMonth(upNext);
+  // A month opened from the picker gets a tab too while it's open.
+  const months = tabs.includes(month) ? tabs : [...tabs, month].sort();
+  // Only an untouched month can be removed; anything recorded keeps its tab.
+  const removable = month > latest && data.months.includes(month) && doneCount === 0;
   const groups = [
     { label: "Card statements", items: items.filter((i) => i.kind === "card") },
     { label: "Bills", items: items.filter((i) => i.kind === "bill") },
@@ -2389,7 +2428,8 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
         <p className="text-xs text-faint">
           Whether each card statement and bill is in for the month. Imports, card
           totals and logged bills tick themselves; mark the rest done by hand (a
-          card you didn&apos;t use, a bill that skipped a month).
+          card you didn&apos;t use, a bill that skipped a month). Start a new month
+          whenever you like; earlier ones stay open until they&apos;re all in.
         </p>
       </div>
 
@@ -2413,13 +2453,22 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
             </button>
           );
         })}
-        <input
-          type="month"
-          aria-label="Other month"
-          value={month}
-          onChange={(e) => e.target.value && setMonth(e.target.value)}
-          className={`${inputCls} self-center`}
-        />
+        <button
+          onClick={() => changeMonth(upNext, "POST")}
+          className="flex flex-col items-start rounded-md border border-dashed border-line px-2.5 py-1 text-left transition-colors hover:border-accent"
+        >
+          <span className="text-xs text-prose">+ New month</span>
+          <span className="text-[11px] text-faint">{billMonth(upNext)}</span>
+        </button>
+        <label className="ml-auto flex items-center gap-2 self-center text-xs text-faint">
+          Go to
+          <input
+            type="month"
+            value={month}
+            onChange={(e) => /^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value) && setMonth(e.target.value)}
+            className={inputCls}
+          />
+        </label>
       </div>
 
       <div className="flex flex-col gap-3 rounded-lg border border-line bg-canvas/40 p-3">
@@ -2432,6 +2481,11 @@ function MonthlyChecklist({ note, rev }: { note: Note; rev: number }) {
                 ? "✓ everything recorded"
                 : `${doneCount} of ${items.length} recorded`}
           </span>
+          {removable && (
+            <button onClick={() => changeMonth(month, "DELETE")} className={`${delBtnCls} ml-3`}>
+              remove month
+            </button>
+          )}
         </p>
         {groups.map((g) => (
           <div key={g.label}>

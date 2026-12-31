@@ -86,16 +86,22 @@ function Amount({ total, budget }: { total: number; budget: number | null }) {
 
 /**
  * Spending by group (Fixed, Essentials, …): click a group for its
- * categories, a category for where the money went. Ends with the net total,
- * which the groups add up to.
+ * categories, a category for where the money went. Ends with the total, which
+ * the groups add up to, against all the budgets together.
  */
 export default function GroupBreakdown({
   groups,
   net,
+  budget,
+  budgetNote,
   trendLabel,
 }: {
   groups: BreakdownGroup[];
   net: number;
+  /** All group budgets added up, or null when none are set. */
+  budget: number | null;
+  /** What the budget covers, shown on hovering the total. */
+  budgetNote: string;
   trendLabel: string;
 }) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
@@ -188,10 +194,17 @@ export default function GroupBreakdown({
           </li>
         );
       })}
-      <li className="mt-1 flex items-baseline gap-2 border-t border-line px-2 pt-3 text-sm">
-        <span className="text-subtle">Net</span>
-        <span className="ml-auto tabular-nums text-prose">{fmtUSD(net)}</span>
-        <span className="w-3" aria-hidden />
+      <li
+        className="mt-1 flex flex-col gap-1.5 border-t border-line px-2 pt-3"
+        title={budget != null ? budgetNote : undefined}
+      >
+        <span className="flex w-full items-baseline gap-2 text-sm font-medium">
+          <span className="text-prose">Total</span>
+          <span className="ml-auto" />
+          <Amount total={net} budget={budget} />
+          <span className="w-3" aria-hidden />
+        </span>
+        {budget != null && <Bar total={net} budget={budget} max={budget} color={GOOD} />}
       </li>
     </ul>
   );

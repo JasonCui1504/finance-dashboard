@@ -258,7 +258,7 @@ under Manage → Spending, then get spending in either of two ways:
 |---|---|
 | Fixed | Housing · Utilities & phone · Subscriptions · Insurance |
 | Essentials | Groceries · Getting around · Health · Household |
-| Travel | Flights · Lodging · Car rental · Trip extras |
+| Travel | Flights · Trains & buses · Lodging · Car rental · Gas · Food · Tours & activities · Trip extras |
 | Lifestyle | Dining · Shopping · Fun |
 
 Every label is editable under Manage → Categories (rename, add, move between

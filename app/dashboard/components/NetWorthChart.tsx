@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fmtUSD } from "./format";
+import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "./format";
 import {
   Assumptions,
   GoalPanel,
@@ -75,6 +75,43 @@ const fmtDay = (iso: string, year = true) =>
     ...(year ? { year: "numeric" } : {}),
   });
 
+const signedUSD = (v: number) => `${v > 0 ? "+" : ""}${fmtUSD(v, 0)}`;
+
+const DAYS_PER_MONTH = 365.25 / 12;
+/** Below this, a monthly pace would mostly be one paycheck or market swing. */
+const MIN_PACE_DAYS = 14;
+
+/** How the drawn line moved over the chosen range, and at what monthly pace. */
+function rangeStats(points: Point[]) {
+  const first = points[0];
+  const last = points[points.length - 1];
+  const change = last.value - first.value;
+  const days = (Date.parse(last.date) - Date.parse(first.date)) / 86_400_000;
+  const months = days / DAYS_PER_MONTH;
+  const paced = days >= MIN_PACE_DAYS;
+  // Percentages mean nothing from a zero or negative start.
+  const ratio = first.value > 0 && last.value > 0 ? last.value / first.value : null;
+  return {
+    from: first.date,
+    change,
+    changePct: ratio != null ? (ratio - 1) * 100 : null,
+    perMonth: paced ? change / months : null,
+    growth: paced && ratio != null ? (Math.pow(ratio, 1 / months) - 1) * 100 : null,
+  };
+}
+
+function Stat({ label, value, sub, sign, title }: { label: string; value: string; sub?: string; sign: number; title: string }) {
+  return (
+    <div className="text-right" title={title}>
+      <dt className="text-[11px] text-faint">{label}</dt>
+      <dd className="text-sm tabular-nums" style={{ color: sign > 0 ? DELTA_UP : sign < 0 ? DELTA_DOWN : undefined }}>
+        {value}
+        {sub && <span className="ml-1 text-xs">{sub}</span>}
+      </dd>
+    </div>
+  );
+}
+
 export default function NetWorthChart({
   data,
   smoothed,
@@ -96,7 +133,7 @@ export default function NetWorthChart({
   const [goal, setGoal] = useState<Goal | null>(savedGoal);
   const eff = projection ? effective(projection, overrides) : null;
   const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("90");
-  const [mode, setMode] = useState<Mode>("actual");
+  const [mode, setMode] = useState<Mode>("smoothed");
   const [hover, setHover] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const canSmooth = Boolean(smoothed && smoothed.length === data.length && data.length > 1);
@@ -215,6 +252,7 @@ export default function NetWorthChart({
   }
 
   const last = points[points.length - 1];
+  const stats = rangeStats(points);
   const projected = hover != null && hover > points.length - 1;
   const h: Point | null =
     hover == null
@@ -233,11 +271,11 @@ export default function NetWorthChart({
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-1 flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
         <div className="flex flex-wrap items-center gap-1">
           {canSmooth && (
             <div className="mr-2 flex gap-0.5 rounded-md border border-line p-0.5" role="group" aria-label="Line">
-              {(["actual", "smoothed"] as const).map((m) => (
+              {(["smoothed", "actual"] as const).map((m) => (
                 <button
                   key={m}
                   onClick={() => setMode(m)}
@@ -265,14 +303,42 @@ export default function NetWorthChart({
             </button>
           ))}
         </div>
+        <dl className="ml-auto flex flex-wrap justify-end gap-x-6 gap-y-2">
+          <Stat
+            label={`Change since ${fmtDay(stats.from, false)}`}
+            value={signedUSD(stats.change)}
+            sub={stats.changePct != null ? `(${fmtPct(stats.changePct, 1)})` : undefined}
+            sign={stats.change}
+            title={`${smooth ? "Smoothed" : "Actual"} ${label.toLowerCase()} since ${fmtDay(stats.from)}`}
+          />
+          {stats.perMonth != null && (
+            <Stat
+              label="Average per month"
+              value={signedUSD(stats.perMonth)}
+              sign={stats.perMonth}
+              title="The change divided by the months in this range"
+            />
+          )}
+          {stats.growth != null && (
+            <Stat
+              label="Growth rate"
+              value={`${fmtPct(stats.growth, 1)} / mo`}
+              sign={stats.growth}
+              title="Compound monthly growth over this range: money you saved as well as market gains"
+            />
+          )}
+        </dl>
+      </div>
+      {/* Always takes its line, so hovering doesn't shift the chart. */}
+      <div className="mb-1 min-h-4 text-xs text-subtle tabular-nums">
         {h && (
-          <div className="text-xs text-subtle tabular-nums">
+          <>
             {fmtDay(h.date)}
             {" · "}
             {projected && <span className="text-faint">on budget </span>}
             <span className="text-prose">{fmtUSD(h.value)}</span>
             {hActual != null && <span className="text-faint"> · actual {fmtUSD(hActual)}</span>}
-          </div>
+          </>
         )}
       </div>
       <svg

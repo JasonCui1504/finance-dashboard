@@ -38,9 +38,15 @@ export async function getDataHealth({ today }: { today: string }): Promise<Healt
     await Promise.all([
       db.execute("SELECT id, name, statement_day, due_day, anniversary FROM credit_cards ORDER BY name"),
       db.execute("SELECT card_id, MIN(date) AS first, MAX(date) AS last FROM transactions GROUP BY card_id"),
-      db.execute("SELECT kind, ref_id, MAX(month) AS month FROM checklist_marks GROUP BY kind, ref_id"),
+      db.execute("SELECT ref_id, MAX(month) AS month FROM checklist_marks WHERE kind = 'card' GROUP BY ref_id"),
       db.execute("SELECT id, name, start_month, due_day FROM bills ORDER BY name"),
-      db.execute({ sql: "SELECT DISTINCT bill_id FROM bill_payments WHERE month = ?", args: [lastMonth] }),
+      // Logged or ticked for that month itself: a later month's tick says
+      // nothing about this one.
+      db.execute({
+        sql: `SELECT bill_id FROM bill_payments WHERE month = ?
+              UNION SELECT ref_id FROM checklist_marks WHERE kind = 'bill' AND month = ?`,
+        args: [lastMonth, lastMonth],
+      }),
       db.execute("SELECT name, type, last_balance, balance_updated_at FROM accounts WHERE type = 'bank'"),
       db.execute("SELECT MAX(date) AS d FROM daily_snapshots"),
       db.execute(
@@ -62,7 +68,7 @@ export async function getDataHealth({ today }: { today: string }): Promise<Healt
       ),
     ]);
   const out: HealthCheck[] = [];
-  const tick = new Map(ticks.rows.map((r) => [`${r.kind}|${Number(r.ref_id)}`, String(r.month)]));
+  const tick = new Map(ticks.rows.map((r) => [Number(r.ref_id), String(r.month)]));
   const span = new Map(cardSpan.rows.map((r) => [Number(r.card_id), { first: String(r.first), last: String(r.last) }]));
 
   // 1. Last month's card statements.
@@ -72,7 +78,7 @@ export async function getDataHealth({ today }: { today: string }): Promise<Healt
     const id = Number(c.id);
     const s = span.get(id);
     if (!s || s.first.slice(0, 7) > lastMonth) continue; // not in use yet
-    if (s.last.slice(0, 7) > lastMonth || (tick.get(`card|${id}`) ?? "") >= lastMonth) continue; // done
+    if (s.last.slice(0, 7) > lastMonth || (tick.get(id) ?? "") >= lastMonth) continue; // done
     const day = c.statement_day == null ? null : Number(c.statement_day);
     // The statement that finishes last month closes this month; until it's out
     // there's nothing to import.
@@ -104,7 +110,7 @@ export async function getDataHealth({ today }: { today: string }): Promise<Healt
   // 2. Last month's bills.
   const paid = new Set(billPaid.rows.map((r) => Number(r.bill_id)));
   const unlogged = bills.rows.filter(
-    (b) => String(b.start_month) <= lastMonth && !paid.has(Number(b.id)) && (tick.get(`bill|${Number(b.id)}`) ?? "") < lastMonth
+    (b) => String(b.start_month) <= lastMonth && !paid.has(Number(b.id))
   );
   out.push(
     unlogged.length

@@ -25,8 +25,10 @@ export const DEFAULT_CATEGORIES = [
   { slug: "personal_care", name: "Personal care", group: "essentials" },
   { slug: "household", name: "Home & household", group: "essentials" },
   { slug: "flights", name: "Flights", group: "travel" },
+  { slug: "trains_buses", name: "Trains & buses", group: "travel" },
   { slug: "lodging", name: "Lodging", group: "travel" },
   { slug: "car_rental", name: "Car rental", group: "travel" },
+  { slug: "trip_gas", name: "Gas", group: "travel" },
   { slug: "trip_food", name: "Food", group: "travel" },
   { slug: "activities", name: "Tours & activities", group: "travel" },
   { slug: "trip_extras", name: "Trip extras", group: "travel" },
@@ -44,9 +46,10 @@ export type CategorySlug = (typeof DEFAULT_CATEGORIES)[number]["slug"];
 /**
  * Categories that depend on the occasion, not the merchant: a Chipotle on a
  * trip is trip food, the one near home is Dining. Picking one by hand never
- * teaches a merchant rule, or every later Chipotle would follow it.
+ * teaches a merchant rule, or every later Chipotle would follow it. Gas is the
+ * same: a road trip's is Gas, the station near home is Getting around.
  */
-export const OCCASION_SLUGS: ReadonlySet<string> = new Set(["trip_food"]);
+export const OCCASION_SLUGS: ReadonlySet<string> = new Set(["trip_food", "trip_gas"]);
 
 /** Label for transactions no rule could place. Not a stored category. */
 export const UNCATEGORIZED = "Uncategorized";
@@ -65,6 +68,7 @@ const AIRPORT =
 const RULES: [RegExp, CategorySlug][] = [
   [/hertz|\bavis\b|enterprise rent|budget rent|national car|alamo|\bsixt\b|\bturo\b|thrifty|dollar rent|car rental|rental car|rent a car|zipcar|getaround/i, "car_rental"],
   [/airline|airways|air lines|delta air|united air|american air|southwest|\bsouthwes\b|jetblue|alaska air|spirit air|frontier air|hawaiian air|air canada|lufthansa|british air|emirates|qatar air|\bklm\b|air france|japan airlines|cathay|singapore air|eva air|korean air|ryanair|easyjet|aeromexico|volaris|airfare/i, "flights"],
+  [/amtrak|greyhound|flix ?bus|megabus/i, "trains_buses"],
   [/hotel|marriott|hilton|hyatt(?!sville)|airbnb|vrbo|\bihg\b|holiday inn|sheraton|westin|four seasons|motel|resort|hostel|booking\.com|expedia|agoda|hotels\.com|trip\.com|priceline|hostelworld/i, "lodging"],
   [/baggage|bag fee|travel insurance|tsa ?pre|global entry|known traveler|clear ?me|priority pass|duty free|inflight|in-flight|gogo air|luggage|bounce\.com|\bbounce\b/i, "trip_extras"],
   [/hmshost|hms host|hudson news|paradies/i, "trip_food"],
@@ -79,7 +83,7 @@ const RULES: [RegExp, CategorySlug][] = [
   [/pharmacy|\bcvs\b|walgreens|rite aid|medical|clinic|doctor|dental|dentist|hospital|optometr|kaiser|one medical|labcorp|quest diag|urgent care|physical therap|chiropract|lemonaid|\bhealth\b|therapy|counseling|vision|eyewear|warby parker/i, "health"],
   [/barber|haircut|hair salon|\bsalon\b|great clips|supercuts|sport clips|\bspa\b|massage|\bnails?\b|sephora|\bulta\b|bath & body|\blush\b|wax(ing)? center|european wax|drybar|cosmetic|beauty/i, "personal_care"],
   [/restaurant|caf[eé]|coffee|starbucks|mcdonald|chipotle|doordash|uber\W*eats|grubhub|dining|pizza|sushi|grill|taco|deli|bakery|dunkin|panera|jamba|smoothie|juice|burger king|\bkfc\b|wendy|popeyes|chick-?fil|shake shack|five guys|in-?n-?out|cava|sweetgreen|panda express|noodle|ramen|\bpho\b|eatery|kitchen|brewery|\bbar\b|bistro|\bwok\b|wings?\b|wngs|pinkberry|jack in the b|froyo|yogurt|boba|ice cream|creamery|cantina|\bbbq\b|\bfoods? llc|poke|chicken|bibibop|dolcezza|tresidder/i, "dining"],
-  [/\buber\b|\blyft\b|shell|chevron|exxon|mobil|\barco\b|valero|\bgas\b|fuel|parking|transit|\bmetro\b|\bbart\b|clipper|\btoll|fastrak|e-?z ?pass|amtrak|caltrain|\bdidi\b|\bgrab\b|\bmtr\b|\bmrt\b|subway station|car wash|jiffy lube|auto repair|circle k|quiktrip|\bqt \d|wawa|sheetz|speedway|racetrac|sunoco|citgo|ventra|\blime\b|\bbird\b|royal farms|smartrip|wmata|charmpass/i, "getting_around"],
+  [/\buber\b|\blyft\b|shell|chevron|exxon|mobil|\barco\b|valero|\bgas\b|fuel|parking|transit|\bmetro\b|\bbart\b|clipper|\btoll|fastrak|e-?z ?pass|caltrain|\bdidi\b|\bgrab\b|\bmtr\b|\bmrt\b|subway station|car wash|jiffy lube|auto repair|circle k|quiktrip|\bqt \d|wawa|sheetz|speedway|racetrac|sunoco|citgo|ventra|\blime\b|\bbird\b|royal farms|smartrip|wmata|charmpass/i, "getting_around"],
   [/gofundme|donat|charit|red cross|unicef|wikimedia|actblue|winred|1-?800-?flowers|\bftd\b|florist|flowers|edible arrangement|gift card|giftcard|tithe|salvation army/i, "gifts"],
   [/home depot|lowe'?s|ikea|wayfair|bed bath|container store|ace hardware|hardware|laundr|dry clean|cleaners|u-?haul|\bpods\b|just junk|junk removal|two men and a truck|moving|storage unit|public storage|extra space|cubesmart|furniture|mattress/i, "household"],
   [/movie|cinema|\bamc\b|regal|theater|theatre|concert|ticketmaster|stubhub|seatgeek|eventbrite|\bsteam\b|playstation|xbox|nintendo|bowling|museum|\bzoo\b|golf|arcade|pinball|karaoke|aquarium|hot springs|\bski\b|lift ticket|climbing/i, "fun"],

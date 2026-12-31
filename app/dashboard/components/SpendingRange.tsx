@@ -358,6 +358,15 @@ export default function SpendingRange({
   const catBudget = new Map(
     budgets.filter((b) => b.category_id != null).map((b) => [b.category_id!, scale(b.monthly_limit)])
   );
+  // Every group's budget, including groups with nothing spent (not listed).
+  const totalBudget = groupBudget.size > 0 ? [...groupBudget.values()].reduce((s, v) => s + v, 0) : null;
+  const budgetNote = `Budget for ${budgetMonths === 1 ? "one month" : `${budgetMonths} months`}${
+    ytdFirst.slice(0, 7) > from.slice(0, 7)
+      ? ` (since ${toDate(ytdFirst).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" })}, when records start)`
+      : roundedUp
+        ? ` (${len} ${len === 1 ? "day" : "days"}, rounded up)`
+        : ""
+  }; spending is after returns and card credits`;
   const tops = merchantsFor(merchants, from, to);
   const row = (key: string, name: string, budget: number | null): BreakdownCategory => ({
     key,
@@ -594,23 +603,12 @@ export default function SpendingRange({
             net={net}
           />
           <div>
-            <p className="mb-2 text-xs text-faint">
-              Spent after returns
-              {budgets.length > 0
-                ? `${budgetMonths === 1 ? " / monthly budget" : ` / budget for ${budgetMonths} months`}${
-                    ytdFirst.slice(0, 7) > from.slice(0, 7)
-                      ? ` (since ${toDate(ytdFirst).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" })}, when records start)`
-                      : roundedUp
-                        ? ` (${len} ${len === 1 ? "day" : "days"}, rounded up to ${budgetMonths === 1 ? "a full month" : "full months"})`
-                        : ""
-                  }`
-                : ""}
-              {comparable ? ` · % is the change from ${prevLabel}${spreadNote}` : ""}
-            </p>
             <GroupBreakdown
               groups={credits !== 0 ? [...groupRows, creditsRow] : groupRows}
               net={net}
-              trendLabel={`vs ${prevLabel}`}
+              budget={totalBudget}
+              budgetNote={budgetNote}
+              trendLabel={`vs ${prevLabel}${spreadNote}`}
             />
           </div>
         </div>

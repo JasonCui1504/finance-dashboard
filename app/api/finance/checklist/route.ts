@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
   const db = await getDb();
-  const [cards, bills, activity, cardTotals, billLogs, marks] = await Promise.all([
+  const [cards, bills, activity, cardTotals, billLogs, marks, months] = await Promise.all([
     db.execute("SELECT id, name FROM credit_cards ORDER BY id"),
     db.execute("SELECT id, name, start_month FROM bills ORDER BY id"),
     db.execute(
@@ -23,6 +23,7 @@ export async function GET(request: NextRequest) {
     db.execute("SELECT card_id, month FROM card_payments"),
     db.execute("SELECT bill_id, month FROM bill_payments"),
     db.execute("SELECT kind, ref_id, month FROM checklist_marks"),
+    db.execute("SELECT month FROM checklist_months ORDER BY month"),
   ]);
   return Response.json({
     cards: cards.rows.map((r) => ({ id: Number(r.id), name: String(r.name) })),
@@ -44,7 +45,33 @@ export async function GET(request: NextRequest) {
       ref_id: Number(r.ref_id),
       month: String(r.month),
     })),
+    months: months.rows.map((r) => String(r.month)),
   });
+}
+
+/** Starts a month's checklist ahead of time. Body: { month }. */
+export async function POST(request: NextRequest) {
+  const unauthorized = requireSession(request);
+  if (unauthorized) return unauthorized;
+  const b = await request.json();
+  if (!MONTH_RE.test(b.month ?? "")) return badRequest("month must be YYYY-MM");
+  const db = await getDb();
+  await db.execute({
+    sql: "INSERT OR IGNORE INTO checklist_months (month) VALUES (?)",
+    args: [b.month],
+  });
+  return Response.json({ ok: true });
+}
+
+/** Removes a month started ahead of time; its ticks and records are kept. Body: { month }. */
+export async function DELETE(request: NextRequest) {
+  const unauthorized = requireSession(request);
+  if (unauthorized) return unauthorized;
+  const b = await request.json();
+  if (!MONTH_RE.test(b.month ?? "")) return badRequest("month must be YYYY-MM");
+  const db = await getDb();
+  await db.execute({ sql: "DELETE FROM checklist_months WHERE month = ?", args: [b.month] });
+  return Response.json({ ok: true });
 }
 
 /** Ticks or unticks one item by hand. Body: { kind, ref_id, month, done }. */

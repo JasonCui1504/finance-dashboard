@@ -27,6 +27,7 @@ export async function POST(request: NextRequest) {
     "transactions",
     "card_payments",
     "checklist_marks",
+    "checklist_months",
     "budgets",
     "credit_cards",
   ]) {

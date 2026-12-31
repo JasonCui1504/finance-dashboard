@@ -215,6 +215,12 @@ const SCHEMA = [
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (kind, ref_id, month)
   )`,
+  // Months started on the month-end checklist before they begin, so they show
+  // as tabs next to months still in progress.
+  `CREATE TABLE IF NOT EXISTS checklist_months (
+    month TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   // The local model's daily brief (lib/finance/brief.ts), one per local date.
   `CREATE TABLE IF NOT EXISTS ai_briefs (
     date TEXT PRIMARY KEY,
@@ -372,6 +378,7 @@ async function migrate(client: Client): Promise<void> {
 
   await migrateSpendingCategories(client);
   await migrateSpendingCategoriesV3(client);
+  await migrateSpendingCategoriesV4(client);
 
   // Bills used to repeat a fixed amount every month from their start month.
   // They're now logged month by month, so (once) turn that implied history
@@ -490,7 +497,7 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
   const fixedSlugs = new Set(
     DEFAULT_CATEGORIES.filter((c) => c.group === "fixed").map((c) => c.slug as string)
   );
-  const travelish = new Set(["flights", "lodging", "car_rental", "trip_extras", "getting_around"]);
+  const travelish = new Set(["flights", "trains_buses", "lodging", "car_rental", "trip_extras", "getting_around"]);
 
   const out: { sql: string; args: (string | number | null)[] }[] = [];
 
@@ -680,6 +687,59 @@ async function migrateSpendingCategoriesV3(client: Client): Promise<void> {
   }
   order.push({ sql: "INSERT INTO settings (key, value) VALUES ('spending_categories_v3', '1')", args: [] });
   await client.batch(order, "write");
+}
+
+/**
+ * Trains & buses and Gas under Travel (once). Amtrak, Greyhound and the like
+ * move out of Getting around and Trip extras, along with any rule that sent
+ * them there. Gas starts empty: it's picked by hand for trips.
+ */
+async function migrateSpendingCategoriesV4(client: Client): Promise<void> {
+  const done = await client.execute("SELECT value FROM settings WHERE key = 'spending_categories_v4'");
+  if (done.rows.length) return;
+  type Stmt = { sql: string; args: (string | number | null)[] };
+  const stmts: Stmt[] = [];
+  const cats = (await client.execute("SELECT id, slug, name FROM spending_categories")).rows;
+  for (const [slug, after] of [["trains_buses", "flights"], ["trip_gas", "car_rental"]]) {
+    if (cats.some((c) => c.slug === slug)) continue;
+    const name = DEFAULT_CATEGORIES.find((c) => c.slug === slug)!.name;
+    const same = cats.find((c) => c.slug == null && String(c.name).toLowerCase() === name.toLowerCase());
+    if (same) {
+      stmts.push({ sql: "UPDATE spending_categories SET slug = ? WHERE id = ?", args: [slug, Number(same.id)] });
+      continue;
+    }
+    // Make room right after its neighbour; last if that one was deleted.
+    stmts.push(
+      {
+        sql: `UPDATE spending_categories SET sort_order = sort_order + 1
+              WHERE sort_order > (SELECT sort_order FROM spending_categories WHERE slug = ?)`,
+        args: [after],
+      },
+      {
+        sql: `INSERT OR IGNORE INTO spending_categories (group_id, slug, name, sort_order)
+              SELECT id, ?, ?, COALESCE(
+                (SELECT sort_order + 1 FROM spending_categories WHERE slug = ?),
+                (SELECT MAX(sort_order) + 1 FROM spending_categories)
+              ) FROM spending_groups WHERE slug = 'travel'`,
+        args: [slug, name, after],
+      }
+    );
+  }
+
+  const from = "(SELECT id FROM spending_categories WHERE slug IN ('getting_around', 'trip_extras'))";
+  for (const [table, text] of [["transactions", "description"], ["merchant_rules", "match_key"]]) {
+    const rows = await client.execute(`SELECT id, ${text} AS text FROM ${table} WHERE category_id IN ${from}`);
+    for (const r of rows.rows) {
+      if (categorizeSlug(String(r.text)) !== "trains_buses") continue;
+      stmts.push({
+        sql: `UPDATE ${table} SET category_id = c.id, category = c.name
+              FROM spending_categories c WHERE c.slug = 'trains_buses' AND ${table}.id = ?`,
+        args: [Number(r.id)],
+      });
+    }
+  }
+  stmts.push({ sql: "INSERT INTO settings (key, value) VALUES ('spending_categories_v4', '1')", args: [] });
+  await client.batch(stmts, "write");
 }
 
 /** Returns the shared libSQL client, with the schema guaranteed to exist. */
