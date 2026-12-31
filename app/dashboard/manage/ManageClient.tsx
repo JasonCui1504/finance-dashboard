@@ -1098,7 +1098,17 @@ function AccountHoldings({
                         "—"
                       ) : h.price != null ? (
                         <>
-                          {fmtPrice(h.price)}
+                          {h.price_source === "manual" ? (
+                            // -mr offsets the padding so the digits stay in line.
+                            <span
+                              className="-mr-1.5 inline-block rounded border border-[#c98500] px-1.5 py-0.5 text-prose"
+                              title="You typed this price in: there's no live quote for it, so it only changes when you edit it"
+                            >
+                              {fmtPrice(h.price)}
+                            </span>
+                          ) : (
+                            fmtPrice(h.price)
+                          )}
                           {h.price_source === "manual" && (
                             <span className="block text-[10px] text-faint">manual</span>
                           )}
@@ -2554,6 +2564,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
   const [pay, setPay] = useState({ card_id: "", month: currentMonth(), amount: "" });
   const [showManual, setShowManual] = useState(false);
   const [txSearch, setTxSearch] = useState("");
+  const [filterDate, setFilterDate] = useState("");
+  const [filterAmount, setFilterAmount] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
   const [filterCard, setFilterCard] = useState("");
   const [filterHidden, setFilterHidden] = useState<"exclude" | "include" | "only">("exclude");
@@ -3230,22 +3242,41 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           {/* Recent transactions */}
           {(() => {
             const q = txSearch.trim().toLowerCase();
-            const filtered = transactions.filter(
+            // Exact to the cent. A plain number finds charges and refunds of
+            // that size; a leading minus finds refunds only.
+            const amountText = filterAmount.replace(/[$,\s]/g, "").replace("−", "-");
+            const wantCents = amountText === "" ? null : Math.round(Number(amountText) * 100);
+            const amountMatches = (amount: number) => {
+              if (wantCents == null) return true;
+              const cents = Math.round(amount * 100);
+              return amountText.startsWith("-") ? cents === wantCents : Math.abs(cents) === wantCents;
+            };
+            const matches = transactions.filter(
               (t) =>
                 (q === "" || t.description.toLowerCase().includes(q)) &&
+                (filterDate === "" || t.date === filterDate) &&
+                amountMatches(t.amount) &&
                 (filterCategory === "" ||
                   (filterCategory === "none"
                     ? t.category_id == null
                     : String(t.category_id) === filterCategory)) &&
                 (filterCard === "" || String(t.card_id) === filterCard) &&
-                (filterHidden === "include" ||
-                  filterTravel || (filterHidden === "only" ? t.hidden : !t.hidden)) &&
                 (filterKind === "" || (filterKind === "lumpy") === t.lumpy) &&
                 (!filterTravel || t.in_travel_budget)
             );
+            const filtered = matches.filter(
+              (t) =>
+                filterHidden === "include" ||
+                filterTravel ||
+                (filterHidden === "only" ? t.hidden : !t.hidden)
+            );
+            // Only counted when nothing shows, to say where the match went.
+            const hiddenMatches = filterHidden === "exclude" ? matches.length - filtered.length : 0;
             const hiddenCount = transactions.filter((t) => t.hidden).length;
             const filterActive =
               q !== "" ||
+              filterDate !== "" ||
+              amountText !== "" ||
               filterCategory !== "" ||
               filterCard !== "" ||
               filterHidden !== "exclude" ||
@@ -3292,6 +3323,24 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                         value={txSearch}
                         onChange={(e) => setTxSearch(e.target.value)}
                         className={`${inputCls} w-56`}
+                      />
+                      <input
+                        type="date"
+                        aria-label="Transaction date"
+                        title="Only transactions on this date"
+                        value={filterDate}
+                        onChange={(e) => setFilterDate(e.target.value)}
+                        className={inputCls}
+                      />
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        aria-label="Exact amount"
+                        placeholder="Exact amount…"
+                        title="Matches to the cent, charges and refunds. Start with − for refunds only."
+                        value={filterAmount}
+                        onChange={(e) => setFilterAmount(e.target.value)}
+                        className={`${inputCls} w-36`}
                       />
                       <select
                         value={filterCategory}
@@ -3358,6 +3407,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                             type="button"
                             onClick={() => {
                               setTxSearch("");
+                              setFilterDate("");
+                              setFilterAmount("");
                               setFilterCategory("");
                               setFilterCard("");
                               setFilterHidden("exclude");
@@ -3417,6 +3468,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                             <tr>
                               <td colSpan={9} className="p-4 text-center text-sm text-faint">
                                 No transactions match those filters.
+                                {hiddenMatches > 0 &&
+                                  ` ${hiddenMatches} hidden ${hiddenMatches === 1 ? "one does" : "ones do"}: choose "Show hidden" to see ${hiddenMatches === 1 ? "it" : "them"}.`}
                               </td>
                             </tr>
                           ) : (
