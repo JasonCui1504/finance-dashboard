@@ -12,7 +12,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: NextRequest) {
   const unauthorized = requireSession(request);
   if (unauthorized) return unauthorized;
-  return Response.json(await listTransactions());
+  // Every row: Manage searches this list, so a cap would hide old matches.
+  return Response.json(await listTransactions(null));
 }
 
 // Bulk insert (statement import) or a single transaction.

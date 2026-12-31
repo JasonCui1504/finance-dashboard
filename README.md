@@ -361,8 +361,10 @@ months (the current partial month is excluded so it isn't skewed low).
 ## Transaction search & filter
 
 Manage → Spending → "Recent transactions" has a search box (matches the
-description/merchant) plus category and card filters, with a running total for
-the filtered set — useful once you've imported a few months.
+description/merchant), a date, and an exact amount, plus category and card
+filters, with a running total for the filtered set. The amount matches to the
+cent and finds charges and refunds alike; start it with a minus for refunds
+only.
 
 ## CD ladder
 

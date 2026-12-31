@@ -278,6 +278,21 @@ export default async function DashboardPage() {
     cards,
   };
   const smoothedData = smoothNetWorth(smoothInput);
+  // The same lines without retirement, when there's retirement to leave out
+  // and something else to show.
+  const splitRetirement =
+    !hidden.has("retirement") &&
+    visibleComponents.length > 1 &&
+    history.some((s) => s.total_retirement !== 0);
+  const exRetirement = splitRetirement
+    ? {
+        actual: history.map((s) => ({ date: s.date, value: visibleNetWorth(s) - s.total_retirement })),
+        smoothed: smoothNetWorth({
+          ...smoothInput,
+          include: { ...smoothInput.include, retirement: false },
+        }),
+      }
+    : null;
   const goal = await getGoal();
 
   // --- On-budget projection: steady pay − bills − budgets per month ---
@@ -288,7 +303,8 @@ export default async function DashboardPage() {
   const billCats = new Set(bills.map((b) => b.category_id).filter((id): id is number => id != null));
   const billGroups = new Set(taxonomy.categories.filter((c) => billCats.has(c.id)).map((c) => c.group_id));
   const catName = new Map(taxonomy.categories.map((c) => [c.id, c.name]));
-  const countedBudgets = spendingBudgets.filter((b) =>
+  // So would a group total summed from category budgets already in the list.
+  const countedBudgets = spendingBudgets.filter((b) => !b.from_categories).filter((b) =>
     b.category_id != null ? !billCats.has(b.category_id) : !billGroups.has(b.group_id ?? -1)
   );
   const budgetsMonthly = countedBudgets.reduce((s, b) => s + b.monthly_limit, 0);
@@ -637,6 +653,7 @@ export default async function DashboardPage() {
             <NetWorthChart
               data={chartData}
               smoothed={smoothedData}
+              exRetirement={exRetirement}
               projection={projection && { ...projection, recentSpend: avgMonthlySpend }}
               goal={goal}
               cash={hidden.has("bank") ? null : cashOnHand}
