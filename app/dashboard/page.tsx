@@ -671,7 +671,7 @@ export default async function DashboardPage() {
           </Card>
 
           <div className="grid gap-5 md:grid-cols-2">
-            <Card title="Allocation" delay={180}>
+            <Card title="Allocation" delay={180} className="flex flex-col">
               <AllocationDonut
                 slices={visibleComponents.map((c) => ({
                   key: c.key,

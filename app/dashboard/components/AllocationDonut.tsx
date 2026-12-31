@@ -9,6 +9,8 @@ type Slice = { key: keyof typeof SERIES; label: string; value: number };
 const SIZE = 180;
 const R = 70;
 const THICKNESS = 22;
+// Empty space around the ring, cropped off (leaves room for the hover swell).
+const CROP = 16;
 const GAP_RAD = 0.035; // ~2px surface gap between segments
 
 function arcPath(cx: number, cy: number, r: number, a0: number, a1: number): string {
@@ -54,15 +56,17 @@ export default function AllocationDonut({ slices }: { slices: Slice[] }) {
     const start = -Math.PI / 2 + (cumulative[i] / total) * Math.PI * 2;
     const sweep = (s.value / total) * Math.PI * 2;
     const a0 = start + pad;
-    const a1 = Math.max(start + sweep - pad, a0 + 0.01);
+    // A lone slice stops just short of a full turn: an arc that ends where it
+    // starts draws nothing.
+    const a1 = Math.min(Math.max(start + sweep - pad, a0 + 0.01), a0 + Math.PI * 2 - 0.001);
     return { ...s, a0, a1, len: r * (a1 - a0) };
   });
 
   return (
-    <div className="flex items-center gap-6">
+    <div className="flex flex-1 flex-col items-center justify-center gap-7">
       <svg
-        viewBox={`0 0 ${SIZE} ${SIZE}`}
-        className="h-40 w-40 shrink-0"
+        viewBox={`${CROP} ${CROP} ${SIZE - 2 * CROP} ${SIZE - 2 * CROP}`}
+        className="aspect-square w-full max-w-72"
         role="img"
         onMouseLeave={() => setHover(null)}
         aria-label={`Allocation: ${visible
@@ -89,19 +93,19 @@ export default function AllocationDonut({ slices }: { slices: Slice[] }) {
             <title>{`${a.label}: ${fmtUSD(a.value)} (${((a.value / total) * 100).toFixed(1)}%)`}</title>
           </path>
         ))}
-        <text x={c} y={c - 10} textAnchor="middle" fontSize="11" fill="#8aa498">
+        <text x={c} y={c - 8} textAnchor="middle" fontSize="8" fill="#8aa498">
           {hover == null ? "Total" : arcs[hover].label}
         </text>
-        <text x={c} y={c + 8} textAnchor="middle" fontSize="15" fill="#deeade">
+        <text x={c} y={c + 6} textAnchor="middle" fontSize="13" fill="#deeade">
           {fmtUSD(hover == null ? total : arcs[hover].value)}
         </text>
         {hover != null && (
-          <text x={c} y={c + 24} textAnchor="middle" fontSize="11" fill="#8aa498">
+          <text x={c} y={c + 19} textAnchor="middle" fontSize="8" fill="#8aa498">
             {((arcs[hover].value / total) * 100).toFixed(1)}%
           </text>
         )}
       </svg>
-      <ul className="flex flex-col gap-2.5 text-sm">
+      <ul className="flex w-full max-w-xs flex-col gap-2.5 text-sm">
         {visible.map((s, i) => (
           <li
             key={s.key}
