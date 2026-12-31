@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../../lib/finance/api";
 import { isBenefitResets } from "../../../../../lib/finance/benefitWindow";
+import { applyBenefitCategories } from "../../../../../lib/finance/cardCredits";
 import { getDb } from "../../../../../lib/finance/db";
+import { resolveCategoryId } from "../../../../../lib/finance/taxonomy";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -26,12 +28,21 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     return badRequest("resets must be calendar, half or anniversary");
   }
 
+  const categoryId = await resolveCategoryId(b.category_id);
+  if (categoryId === "invalid") return badRequest("Unknown category");
+
   const db = await getDb();
   await db.execute({
     sql: "UPDATE card_benefits SET name = ?, amount = ?, period = ?, resets = COALESCE(?, resets) WHERE id = ?",
     args: [name, amount, period, resets, id],
   });
-  return Response.json({ ok: true });
+  // Absent leaves it as is. Credits already posted follow the new category.
+  let moved = 0;
+  if ("category_id" in b) {
+    await db.execute({ sql: "UPDATE card_benefits SET category_id = ? WHERE id = ?", args: [categoryId, id] });
+    moved = await applyBenefitCategories(id);
+  }
+  return Response.json({ ok: true, moved });
 }
 
 export async function DELETE(request: NextRequest, ctx: Ctx) {

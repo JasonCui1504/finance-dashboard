@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { fmtUSD } from "./format";
+import SpendModeToggle, { applySpendMode, useSpendMode } from "./SpendModeToggle";
 import {
   NONE,
   CREDITS,
@@ -146,10 +147,10 @@ function Sections({ sections, todayShare }: { sections: Section[]; todayShare: n
 /**
  * Every budget against what was spent in one calendar month, counted the
  * same way as the All spending breakdown: card purchases net of refunds,
- * logged bills on the 1st, card credits kept apart.
+ * logged bills on the 1st, card credits taken off or not as chosen there.
  */
 export default function SpendingBudgets({
-  days,
+  days: allDays,
   monthly,
   taxonomy,
   budgets,
@@ -162,6 +163,8 @@ export default function SpendingBudgets({
   /** YYYY-MM-DD, local. */
   today: string;
 }) {
+  const mode = useSpendMode();
+  const days = applySpendMode(allDays, mode);
   const thisMonth = today.slice(0, 7);
   const [month, setMonth] = useState(thisMonth);
 
@@ -226,7 +229,7 @@ export default function SpendingBudgets({
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const dayOfMonth = Number(today.slice(8, 10));
   const todayShare = current ? dayOfMonth / daysInMonth : null;
-  const lastImported = days.length > 0 ? days[days.length - 1].date : null;
+  const lastImported = allDays.length > 0 ? allDays[allDays.length - 1].date : null;
   const statementsBehind = current && lastImported != null && lastImported < today;
 
   return (
@@ -244,6 +247,7 @@ export default function SpendingBudgets({
             </option>
           ))}
         </select>
+        <SpendModeToggle />
         <p className="text-xs text-faint">
           {current ? `Day ${dayOfMonth} of ${daysInMonth}` : "Whole month"} · {fmtUSD(totalSpent)} of{" "}
           {fmtUSD(totalLimit)} budgeted spent
@@ -284,7 +288,8 @@ export default function SpendingBudgets({
       <p className="text-[11px] leading-relaxed text-faint">
         ▲ over · ● within {Math.round((1 - CLOSE_AT) * 100)}% of the limit
         {current ? " · the thin line on each bar is how far through the month today is" : ""}. Card
-        purchases net of refunds plus logged bills (on the 1st); card credits aren&apos;t subtracted.
+        purchases net of refunds plus logged bills (on the 1st); card credits
+        {mode === "real" ? " come off the category they paid back" : " aren\u2019t subtracted"}.
         {unset.length > 0 ? ` No budget set: ${unset.join(", ")}.` : ""}
         {statementsBehind ? ` Card statements are imported through ${shortDay(lastImported!)}, so later purchases aren't counted yet.` : ""}
       </p>

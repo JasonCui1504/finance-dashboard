@@ -42,7 +42,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   return Response.json({ ok: true });
 }
 
-// Delete, moving its transactions, rules and bills to { move_to } (null =
+// Delete, moving its transactions, rules, bills and card benefits to { move_to } (null =
 // Uncategorized). Budgets on it go with it.
 export async function DELETE(request: NextRequest, ctx: Ctx) {
   const unauthorized = requireSession(request);
@@ -59,6 +59,7 @@ export async function DELETE(request: NextRequest, ctx: Ctx) {
       { sql: "UPDATE transactions SET category_id = ?, category = ? WHERE category_id = ?", args: [moveTo, label, id] },
       { sql: "UPDATE merchant_rules SET category_id = ?, category = ? WHERE category_id = ?", args: [moveTo, label, id] },
       { sql: "UPDATE bills SET category_id = ? WHERE category_id = ?", args: [moveTo, id] },
+      { sql: "UPDATE card_benefits SET category_id = ? WHERE category_id = ?", args: [moveTo, id] },
       { sql: "DELETE FROM spending_budgets WHERE category_id = ?", args: [id] },
       { sql: "DELETE FROM spending_categories WHERE id = ?", args: [id] },
     ],

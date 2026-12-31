@@ -113,6 +113,8 @@ type CardBenefit = {
   amount: number;
   period: "annual" | "monthly";
   resets: "calendar" | "anniversary" | "half";
+  /** The spending category it pays back; null until picked. */
+  category_id: number | null;
 };
 
 const TABS = [
@@ -2545,6 +2547,7 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     amount: "",
     period: "annual",
     resets: "calendar",
+    category_id: null as number | null,
   });
   const emptyCard = { name: "", issuer: "", statement_day: "", due_day: "", anniversary: "" };
   const [cardForm, setCardForm] = useState(emptyCard);
@@ -2694,8 +2697,30 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
     touch();
   }
 
+  /** Its credits already posted move to the new category too. */
+  async function setBenefitCategory(b: CardBenefit, categoryId: number | null) {
+    if (categoryId == null) return;
+    try {
+      const { moved } = await api<{ moved: number }>(`/api/finance/card-benefits/${b.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: b.name, amount: b.amount, period: b.period, category_id: categoryId }),
+      });
+      reloadBenefits();
+      if (moved > 0) reloadTx();
+      touch();
+      const name = taxonomy.categories.find((c) => c.id === categoryId)?.name ?? "the new category";
+      note("ok", `${b.name} now pays back ${name}${moved > 0 ? `; ${moved} posted ${moved === 1 ? "credit" : "credits"} moved` : ""}.`);
+    } catch (err) {
+      note("err", err instanceof Error ? err.message : "Failed");
+    }
+  }
+
   async function addBenefit(e: React.FormEvent) {
     e.preventDefault();
+    if (benefitForm.category_id == null) {
+      note("err", "Pick the category this credit pays back.");
+      return;
+    }
     try {
       await api("/api/finance/card-benefits", {
         method: "POST",
@@ -2705,9 +2730,10 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
           amount: Number(benefitForm.amount),
           period: benefitForm.period,
           resets: benefitForm.period === "annual" ? benefitForm.resets : "calendar",
+          category_id: benefitForm.category_id,
         }),
       });
-      setBenefitForm({ card_id: benefitForm.card_id, name: "", amount: "", period: "annual", resets: benefitForm.resets });
+      setBenefitForm({ card_id: benefitForm.card_id, name: "", amount: "", period: "annual", resets: benefitForm.resets, category_id: null });
       reloadBenefits();
       touch();
     } catch (err) {
@@ -3020,7 +3046,8 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
         <SectionBox title="Card benefits">
           <p className="text-xs text-faint">
             The credits each card gives you back. Defining them lets the
-            dashboard show how much of each is still unused.
+            dashboard show how much of each is still unused, and Real spending
+            take each one off the category it pays back.
           </p>
           <form onSubmit={addBenefit} className="flex flex-wrap items-end gap-2">
             <Field label="Card">
@@ -3090,6 +3117,15 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                 </select>
               </Field>
             )}
+            <Field label="Pays back">
+              <CategorySelect
+                value={benefitForm.category_id}
+                onChange={(id) => setBenefitForm({ ...benefitForm, category_id: id })}
+                taxonomy={taxonomy}
+                noneLabel="Select category"
+                className={inputCls}
+              />
+            </Field>
             <button className={btnCls}>Add benefit</button>
           </form>
           <ul>
@@ -3101,6 +3137,19 @@ function SpendingTab({ note, touch: parentTouch }: TabProps) {
                   {b.period === "monthly" ? "/mo" : "/yr"}
                 </span>
                 <span className="ml-auto" />
+                <label className="flex items-center gap-1.5 text-xs text-faint">
+                  pays back
+                  <CategorySelect
+                    value={b.category_id}
+                    onChange={(id) => setBenefitCategory(b, id)}
+                    taxonomy={taxonomy}
+                    noneLabel="Select category"
+                    ariaLabel={`Category ${b.name} pays back`}
+                    className={`rounded border bg-canvas px-1.5 py-1 text-xs outline-none focus:border-accent ${
+                      b.category_id == null ? "border-[#c98500] text-[#e0a84a]" : "border-line text-prose"
+                    }`}
+                  />
+                </label>
                 <select
                   aria-label={`Whether ${b.name} is a monthly or annual credit`}
                   value={b.period}

@@ -3,6 +3,7 @@ import { badRequest, requireSession } from "../../../../lib/finance/api";
 import { isBenefitResets } from "../../../../lib/finance/benefitWindow";
 import { getDb } from "../../../../lib/finance/db";
 import { listCardBenefits } from "../../../../lib/finance/queries";
+import { resolveCategoryId } from "../../../../lib/finance/taxonomy";
 
 const PERIODS = new Set(["annual", "monthly"]);
 
@@ -29,6 +30,10 @@ export async function POST(request: NextRequest) {
   if (!Number.isFinite(amount) || amount <= 0) return badRequest("Amount must be positive");
   if (!PERIODS.has(period)) return badRequest("Period must be annual or monthly");
 
+  const categoryId = await resolveCategoryId(b.category_id);
+  if (categoryId === "invalid") return badRequest("Unknown category");
+  if (categoryId == null) return badRequest("Pick the category this credit pays back");
+
   const db = await getDb();
   const card = await db.execute({
     sql: "SELECT id FROM credit_cards WHERE id = ?",
@@ -37,9 +42,9 @@ export async function POST(request: NextRequest) {
   if (!card.rows.length) return badRequest("Unknown card");
 
   await db.execute({
-    sql: `INSERT INTO card_benefits (card_id, name, amount, period, resets, sort_order)
-          VALUES (?, ?, ?, ?, ?, ?)`,
-    args: [cardId, name, amount, period, resets, b.sort_order == null ? null : Number(b.sort_order)],
+    sql: `INSERT INTO card_benefits (card_id, name, amount, period, resets, category_id, sort_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    args: [cardId, name, amount, period, resets, categoryId, b.sort_order == null ? null : Number(b.sort_order)],
   });
   return Response.json({ ok: true }, { status: 201 });
 }

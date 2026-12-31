@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { badRequest, parseId, requireSession } from "../../../../../lib/finance/api";
 import { getDb } from "../../../../../lib/finance/db";
 import { OCCASION_SLUGS, merchantKey } from "../../../../../lib/finance/categories";
-import { creditKey, matchBenefit } from "../../../../../lib/finance/cardCredits";
+import { applyBenefitCategories, creditKey, matchBenefit } from "../../../../../lib/finance/cardCredits";
 import { categoryLabel, resolveCategoryId } from "../../../../../lib/finance/taxonomy";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -64,6 +64,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       })),
       "write"
     );
+    await applyBenefitCategories();
     return Response.json({ ok: true, changed: ids.length });
   }
 
@@ -83,6 +84,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       sql: "UPDATE transactions SET benefit_id = ? WHERE id = ?",
       args: [benefitId, id],
     });
+    await applyBenefitCategories();
     return Response.json({ ok: true });
   }
 

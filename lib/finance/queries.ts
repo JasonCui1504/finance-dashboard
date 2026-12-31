@@ -432,6 +432,8 @@ export type CardBenefit = {
   /** When an annual credit resets: Jan 1 (whole or in two halves), or the card's anniversary. */
   resets: BenefitResets;
   sort_order: number | null;
+  /** The spending category it pays back; null until picked. */
+  category_id: number | null;
 };
 
 export async function listCardBenefits(): Promise<CardBenefit[]> {
@@ -447,6 +449,7 @@ export async function listCardBenefits(): Promise<CardBenefit[]> {
     period: String(r.period) === "monthly" ? "monthly" : "annual",
     resets: isBenefitResets(String(r.resets)) ? (String(r.resets) as BenefitResets) : "calendar",
     sort_order: r.sort_order == null ? null : num(r.sort_order),
+    category_id: r.category_id == null ? null : num(r.category_id),
   }));
 }
 

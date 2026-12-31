@@ -379,6 +379,7 @@ async function migrate(client: Client): Promise<void> {
   await migrateSpendingCategories(client);
   await migrateSpendingCategoriesV3(client);
   await migrateSpendingCategoriesV4(client);
+  await fillBenefitCategories(client);
 
   // Bills used to repeat a fixed amount every month from their start month.
   // They're now logged month by month, so (once) turn that implied history
@@ -453,6 +454,8 @@ async function migrateSpendingCategories(client: Client): Promise<void> {
     // When an annual credit resets: 'calendar' (Jan 1), 'anniversary',
     // or 'half' (Jan 1, issued in two halves: Jan-Jun and Jul-Dec).
     ["card_benefits", "resets", "TEXT NOT NULL DEFAULT 'calendar'"],
+    // The spending category a benefit pays back; its credits take it as they post.
+    ["card_benefits", "category_id", "INTEGER"],
     // 'monthly' or 'off' (lib/finance/budgetMode.ts).
     ["spending_groups", "budget_mode", "TEXT NOT NULL DEFAULT 'monthly'"],
     // Day of the month a bill is due, for the upcoming-cash calendar.
@@ -740,6 +743,30 @@ async function migrateSpendingCategoriesV4(client: Client): Promise<void> {
   }
   stmts.push({ sql: "INSERT INTO settings (key, value) VALUES ('spending_categories_v4', '1')", args: [] });
   await client.batch(stmts, "write");
+}
+
+/**
+ * Benefits start with the category their newest credit already has (once);
+ * a credit imported without one then takes its benefit's.
+ */
+async function fillBenefitCategories(client: Client): Promise<void> {
+  const done = await client.execute("SELECT value FROM settings WHERE key = 'benefit_categories'");
+  if (done.rows.length) return;
+  await client.batch(
+    [
+      `UPDATE card_benefits SET category_id = (
+         SELECT t.category_id FROM transactions t
+         WHERE t.benefit_id = card_benefits.id AND t.is_card_credit = 1 AND t.category_id IS NOT NULL
+         ORDER BY t.date DESC, t.id DESC LIMIT 1
+       ) WHERE category_id IS NULL`,
+      `UPDATE transactions SET category_id = c.id, category = c.name
+       FROM card_benefits b JOIN spending_categories c ON c.id = b.category_id
+       WHERE b.id = transactions.benefit_id AND transactions.is_card_credit = 1
+         AND transactions.category_id IS NULL`,
+      "INSERT INTO settings (key, value) VALUES ('benefit_categories', '1')",
+    ],
+    "write"
+  );
 }
 
 /** Returns the shared libSQL client, with the schema guaranteed to exist. */

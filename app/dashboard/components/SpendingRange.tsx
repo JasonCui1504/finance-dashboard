@@ -3,6 +3,7 @@
 import { useState } from "react";
 import CategoryDonut, { OTHER, SLOTS } from "./CategoryDonut";
 import GroupBreakdown, { type BreakdownCategory, type BreakdownGroup } from "./GroupBreakdown";
+import SpendModeToggle, { applySpendMode, useSpendMode } from "./SpendModeToggle";
 import { DELTA_DOWN, DELTA_UP, fmtPct, fmtUSD } from "./format";
 import SpendingRangeChart, {
   FIXED_COLOR,
@@ -260,7 +261,7 @@ const autoBarDays = (len: number) => (len <= 45 ? 2 : len <= 120 ? 3 : 7);
 export default function SpendingRange({
   cards,
   bills,
-  days,
+  days: allDays,
   merchants,
   monthly,
   taxonomy,
@@ -276,6 +277,8 @@ export default function SpendingRange({
   budgets: Budget[];
   today: string;
 }) {
+  const mode = useSpendMode();
+  const days = applySpendMode(allDays, mode);
   const [preset, setPreset] = useState<Preset>("30");
   const [custom, setCustom] = useState({ from: addDays(today, -29), to: today });
   const [barChoice, setBarChoice] = useState<"auto" | number>("auto");
@@ -312,7 +315,7 @@ export default function SpendingRange({
 
   // Only compare when the data reaches back to the start of the earlier
   // window — otherwise it reads as a huge jump that's really missing data.
-  const earliest = firstRecordOf(days, monthly);
+  const earliest = firstRecordOf(allDays, monthly);
   const comparable = earliest != null && earliest <= prevFrom;
   const net = cur.spent + cur.fixed + cur.returned;
   const netCmp = curCmp.spent + curCmp.fixed + curCmp.returned;
@@ -321,7 +324,7 @@ export default function SpendingRange({
   const spreadNote = Math.abs(netCmp - net) >= 0.005 ? " (monthly bills counted by days in each window)" : "";
   // Card data ends at the newest imported transaction; after it the chart
   // shows only bills and monthly totals, which would read as quiet days.
-  const lastImported = days.length > 0 ? days[days.length - 1].date : null;
+  const lastImported = allDays.length > 0 ? allDays[allDays.length - 1].date : null;
 
   const changePct = comparable && prevNet > 0 ? ((netCmp - prevNet) / prevNet) * 100 : null;
   const prevMonthName = (opts: Intl.DateTimeFormatOptions) =>
@@ -343,7 +346,15 @@ export default function SpendingRange({
           ? `prior ${months} months`
           : `prior ${len} days`;
 
+  // Credits left on a line of their own (see applySpendMode).
   const credits = cur.byCategory.get(CREDITS) ?? 0;
+  // What each category got back in the window.
+  const creditByCat = new Map<string, number>();
+  for (const d of allDays) {
+    if (!d.credit || d.date < from || d.date > to) continue;
+    const k = catKey(d.category_id);
+    creditByCat.set(k, (creditByCat.get(k) ?? 0) + d.spent + d.returned);
+  }
   // Budgets always count in full months. A period that isn't whole calendar
   // months rounds up (24 days is 1 month, 45 days is 2), with up to 31 days
   // to a month so 30 days is 1 and 90 days is 3. Year to date counts the month
@@ -368,6 +379,11 @@ export default function SpendingRange({
         : ""
   }; spending is after returns and card credits`;
   const tops = merchantsFor(merchants, from, to);
+  // Listed with a category's merchants, so they still add up to its total.
+  const creditLine = (key: string) => {
+    const amount = mode === "real" && key !== NONE ? (creditByCat.get(key) ?? 0) : 0;
+    return Math.abs(amount) >= 0.005 ? [{ name: "Card credits", total: amount }] : [];
+  };
   const row = (key: string, name: string, budget: number | null): BreakdownCategory => ({
     key,
     name,
@@ -375,7 +391,7 @@ export default function SpendingRange({
     cmpTotal: curCmp.byCategory.get(key) ?? 0,
     prev: comparable ? (prev.byCategory.get(key) ?? 0) : null,
     budget,
-    merchants: tops.get(key) ?? [],
+    merchants: [...(tops.get(key) ?? []), ...creditLine(key)],
   });
   const sum = (rows: BreakdownCategory[], f: (r: BreakdownCategory) => number | null) =>
     rows.some((r) => f(r) == null) ? null : rows.reduce((s, r) => s + (f(r) ?? 0), 0);
@@ -422,9 +438,9 @@ export default function SpendingRange({
       row(MANUAL, "Card totals (no statement)", null),
     ])
   );
-  // Card credits reimburse spending in other groups, so they're a line of
-  // their own rather than part of any group; listing them is what makes the
-  // groups add up to the net total at the top.
+  // Credits not taken off a category (all of them in "total", only those
+  // without one in "real") get a line of their own; listing it is what makes
+  // the groups add up to the net total.
   const creditsRow: BreakdownGroup = { ...row(CREDITS, "Card credits", null), color: RETURNED_COLOR, categories: [] };
   // Only what has activity in the window, biggest first.
   const cardRows = cards
@@ -482,6 +498,7 @@ export default function SpendingRange({
             />
           </div>
         )}
+        <SpendModeToggle />
         <label className="ml-auto flex items-center gap-1.5 text-xs text-faint">
           Each bar
           <select
@@ -599,7 +616,13 @@ export default function SpendingRange({
             slices={groupRows
               .filter((g) => g.total > 0)
               .map((g) => ({ label: g.name, value: g.total, color: g.color }))}
-            adjustments={credits !== 0 ? [{ label: "Card credits", value: credits, color: RETURNED_COLOR }] : []}
+            adjustments={[
+              // Groups that came out negative can't be drawn as a share.
+              ...groupRows
+                .filter((g) => g.total <= -0.005)
+                .map((g) => ({ label: g.name, value: g.total, color: g.color })),
+              ...(credits !== 0 ? [{ label: "Card credits", value: credits, color: RETURNED_COLOR }] : []),
+            ]}
             net={net}
           />
           <div>

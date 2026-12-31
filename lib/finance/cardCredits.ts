@@ -49,7 +49,10 @@ export function matchBenefit(description: string, cardId: number, benefits: Bene
  */
 export async function detectCardCredits(exclude: ReadonlySet<number> = new Set()): Promise<number> {
   const updates = (await planCardCredits()).filter((u) => !exclude.has(u.id));
-  if (updates.length === 0) return 0;
+  if (updates.length === 0) {
+    await applyBenefitCategories();
+    return 0;
+  }
   const db = await getDb();
   await db.batch(
     updates.map((u) => ({
@@ -58,7 +61,26 @@ export async function detectCardCredits(exclude: ReadonlySet<number> = new Set()
     })),
     "write"
   );
+  await applyBenefitCategories();
   return updates.length;
+}
+
+/**
+ * Credits take their benefit's category, except where you picked one for the
+ * credit itself. With `benefitId`, every credit of that benefit follows: its
+ * category was just picked, which is the newer choice.
+ */
+export async function applyBenefitCategories(benefitId?: number): Promise<number> {
+  const db = await getDb();
+  const rs = await db.execute({
+    sql: `UPDATE transactions SET category_id = c.id, category = c.name
+          FROM card_benefits b JOIN spending_categories c ON c.id = b.category_id
+          WHERE b.id = transactions.benefit_id AND transactions.is_card_credit = 1
+            AND transactions.category_id IS NOT c.id
+            AND ${benefitId == null ? "transactions.category_source != 'user'" : "b.id = ?"}`,
+    args: benefitId == null ? [] : [benefitId],
+  });
+  return rs.rowsAffected;
 }
 
 /** Rows detection would mark as card credits, and the benefit each gets. */
